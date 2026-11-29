@@ -116,9 +116,10 @@ If you're migrating from `react-native-audio-recorder-player` (version 3.x or ea
 
 2. **Align React Native dependencies (recommended)**:
 
-   Replace `0.88` with your app's React Native minor version, so the command aligns the packages you already use instead of upgrading React Native:
+   Replace `0.88` with your app's React Native minor version. Run it without `--write` first and review the proposed changes, including the `react-native` entry (an exact pin such as `0.88.1` can be rewritten to a range), then apply them:
 
    ```sh
+   npx @rnx-kit/align-deps --requirements react-native@0.88
    npx @rnx-kit/align-deps --requirements react-native@0.88 --write
    ```
 
@@ -725,7 +726,7 @@ If you encounter this error when trying to record on iOS (after upgrading to v0.
 - **Module not found errors**: Make sure to run `pod install` after installing the package.
 - **Peer dependency warning or native build errors after upgrading**: This package requires `react-native-nitro-modules` >= 0.37.2. Upgrade it in your app and rebuild; for iOS, run `pod install` again first.
 - **Android build issues**: Ensure your `minSdkVersion` is 24 or higher in `android/build.gradle`.
-  - If you see `:react-native:generateCodegenSchemaFromJavaScript` failing, this comes from RN's Gradle plugin (not Nitro). Ensure RN >= 0.79 (0.81 recommended) and JDK 17, then align to your app's React Native minor version (`0.88` below) and clean:
+  - If you see `:react-native:generateCodegenSchemaFromJavaScript` failing, this comes from RN's Gradle plugin (not Nitro). Ensure RN >= 0.79 (0.81 recommended) and JDK 17, then align to your app's React Native minor version (`0.88` below; preview without `--write` first, as in Getting started) and clean:
 
     ```sh
     npx @rnx-kit/align-deps --requirements react-native@0.88 --write
