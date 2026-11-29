@@ -31,7 +31,7 @@
 
 ## React Native Nitro Sound 🚀
 
-**React Native Nitro Sound** is a high-performance audio recording and playback library built with [NitroModules](https://github.com/mrousavy/nitro), offering:
+**React Native Nitro Sound** is a high-performance audio recording and playback library built with [NitroModules](https://github.com/margelo/nitro), offering:
 
 - **Zero Bridge Overhead**: Direct native module access for maximum performance
 - **Full Type Safety**: TypeScript definitions generated from native specs
@@ -44,6 +44,7 @@
 ### Requirements
 
 - React Native: >= 0.79 (0.86.2 is the repository's verified baseline)
+- react-native-nitro-modules: >= 0.37.2 (peer dependency; the generated bindings are built with Nitrogen 0.37.2)
 - iOS: Deployment Target >= 15.1
   - Xcode >= 26.0 is required to compile the generated Swift/Nitrogen bindings reliably.
 - Android: minSdk >= 24 (JDK 17 recommended; compileSdk 36 recommended)
@@ -55,7 +56,7 @@
 
 **React Native Nitro Sound** is the reborn version of [React Native Audio Recorder Player](https://www.npmjs.com/package/react-native-audio-recorder-player)!
 
-For those unfamiliar, this was a beloved library with **40k+ weekly downloads** and **180k+ monthly downloads**. Now, this library embarks on a new journey with [NitroModules](https://github.com/mrousavy/nitro), starting fresh as **react-native-nitro-sound**.
+For those unfamiliar, this was a beloved library with **40k+ weekly downloads** and **180k+ monthly downloads**. Now, this library embarks on a new journey with [NitroModules](https://github.com/margelo/nitro), starting fresh as **react-native-nitro-sound**.
 
 As the creator of [Flutter Sound](https://pub.dev/packages/flutter_sound), the name 'Sound' feels much more familiar and close to my heart. This rebranding is not just a name change, but a commitment to actively maintain and evolve this library with even greater dedication.
 
@@ -65,7 +66,7 @@ Your continued support and interest mean the world to us!
 
 ---
 
-This is a high-performance React Native module for audio recording and playback, now powered by [NitroModules](https://github.com/mrousavy/nitro) for direct native module access without bridge overhead. The library provides simple recorder and player functionalities for iOS, Android, and Web platforms with full TypeScript support and type safety.
+This is a high-performance React Native module for audio recording and playback, now powered by [NitroModules](https://github.com/margelo/nitro) for direct native module access without bridge overhead. The library provides simple recorder and player functionalities for iOS, Android, and Web platforms with full TypeScript support and type safety.
 
 > 🔴 **Critical**: Recording operations now run in background threads. **You MUST implement loading states** to handle the async delays, or your UI may appear unresponsive. See [Component Examples](#component-based-implementation) for proper implementation.
 
@@ -86,7 +87,7 @@ This is one of those projects that brings me joy to work on. If you find it usef
 
 ## Documentation & Resources
 
-- 🔧 [NitroModules Documentation](https://github.com/mrousavy/nitro) - Learn about the underlying technology
+- 🔧 [NitroModules Documentation](https://github.com/margelo/nitro) - Learn about the underlying technology
 - 📝 [Version 3 Release Note](https://medium.com/dooboolab/react-native-audio-player-and-recorder-v3-7697e25cd07)
 - 📰 [Original Blog Post](https://medium.com/@dooboolab/react-native-audio-recorder-and-player-4aa5f26a666)
 
@@ -681,7 +682,7 @@ Because this repo uses a Yarn workspace, run everything from the repository root
 
 Symptoms: `Recording setup failed: Failed to prepare recorder` or `Unknown std::runtime_error` in production while debug builds work fine.
 
-Root cause: in optimized release builds, optional numeric settings can arrive corrupted through the native interop and poison the recorder configuration (`AudioQueueNew` rejects it as `kAudioFormatUnsupportedDataFormatError`). **Mitigated in v0.2.17** — v0.2.16 added range validation, and v0.2.17 also caps the requested channel count to the active input route so rejected values fall back to safe presets. The [upstream optional-interop issue](https://github.com/mrousavy/nitro/issues/1319) remains open; this library applies defensive validation rather than claiming the bridge bug is fixed. If you see this on an older version, upgrade first.
+Root cause: in optimized release builds, optional numeric settings can arrive corrupted through the native interop and poison the recorder configuration (`AudioQueueNew` rejects it as `kAudioFormatUnsupportedDataFormatError`). **Mitigated in v0.2.17** — v0.2.16 added range validation, and v0.2.17 also caps the requested channel count to the active input route so rejected values fall back to safe presets. The [upstream optional-interop issue](https://github.com/margelo/nitro/issues/1319) remains open; this library applies defensive validation rather than claiming the bridge bug is fixed. If you see this on an older version, upgrade first.
 
 ### Android: sound plays in debug but not in release builds
 
@@ -720,6 +721,7 @@ If you encounter this error when trying to record on iOS (after upgrading to v0.
 
 - **"nitrogen" command not found**: This command is only needed when developing the library itself, not when using it in your app.
 - **Module not found errors**: Make sure to run `pod install` after installing the package.
+- **Peer dependency warning or native build errors after upgrading**: This package requires `react-native-nitro-modules` >= 0.37.2. Upgrade it in your app, then run `pod install` again and rebuild.
 - **Android build issues**: Ensure your `minSdkVersion` is 24 or higher in `android/build.gradle`.
   - If you see `:react-native:generateCodegenSchemaFromJavaScript` failing, this comes from RN's Gradle plugin (not Nitro). Ensure RN >= 0.79 (0.81 recommended) and JDK 17, then align and clean:
 
