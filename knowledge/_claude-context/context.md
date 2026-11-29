@@ -27,16 +27,17 @@ regenerated before native builds or publication.
 
 ## Current Package Baseline
 
-- Library version: `0.2.18`
+- Library version: `0.2.22`
 - Package manager: Yarn `4.18.0`
 - Node baseline: `.nvmrc` `22.21.0`; package engines `>=22.21.0`
 - React Native Nitro Modules: development `0.37.2`, peer `>=0.37.2`
 - Nitrogen: `0.37.2`
-- Example React Native: `0.86.2`; Expo `57.0.11`
+- Example React Native: `0.88.1`, React `19.3.0`; Expo `58.1.0`
 - iOS minimum: `15.1`; Android minimum: `24`
 - Xcode minimum: `26.0`; iOS CI: macOS `15` with Xcode `26.3`
-- Native toolchain: CocoaPods `1.17.0`, compile/target SDK `36`, Gradle
-  `9.3.1`, Kotlin `2.1.20`
+- Native toolchain: CocoaPods `1.17.0`; library compile/target SDK `36` and
+  Kotlin `2.1.20` defaults; example compile SDK `37`, target SDK `36`, Gradle
+  `9.4.1`, Kotlin `2.2.0`, AGP `9` with built-in Kotlin and new DSL opted out
 
 Always re-read `package.json`, Podspec, Gradle files, and CI before relying on
 these values; this file can lag during an active dependency change.

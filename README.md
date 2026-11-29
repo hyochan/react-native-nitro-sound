@@ -43,7 +43,7 @@
 
 ### Requirements
 
-- React Native: >= 0.79 (0.86.2 is the repository's verified baseline)
+- React Native: >= 0.79 (0.88.1 is the repository's verified baseline)
 - react-native-nitro-modules: >= 0.37.2 (peer dependency; the generated bindings are built with Nitrogen 0.37.2)
 - iOS: Deployment Target >= 15.1
   - Xcode >= 26.0 is required to compile the generated Swift/Nitrogen bindings reliably.
@@ -117,7 +117,7 @@ If you're migrating from `react-native-audio-recorder-player` (version 3.x or ea
 2. **Align React Native dependencies (recommended)**:
 
    ```sh
-   npx @rnx-kit/align-deps --requirements react-native@0.86 --write
+   npx @rnx-kit/align-deps --requirements react-native@0.88 --write
    ```
 
 ## Post Installation
@@ -726,7 +726,7 @@ If you encounter this error when trying to record on iOS (after upgrading to v0.
   - If you see `:react-native:generateCodegenSchemaFromJavaScript` failing, this comes from RN's Gradle plugin (not Nitro). Ensure RN >= 0.79 (0.81 recommended) and JDK 17, then align and clean:
 
     ```sh
-    npx @rnx-kit/align-deps --requirements react-native@0.86 --write
+    npx @rnx-kit/align-deps --requirements react-native@0.88 --write
     rm -rf node_modules android/.gradle
     yarn
     cd android && ./gradlew clean assembleDebug
