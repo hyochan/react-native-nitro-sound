@@ -1,5 +1,26 @@
 # Changelogs
 
+## [0.2.22] — 2026-11-29
+
+
+### 🐛 Bug Fixes
+
+- adopt the UIScene life cycle on iOS ([#878](https://github.com/hyochan/react-native-nitro-sound/pull/878))
+- refresh nanoid, ip-address and zod for dev advisories ([#877](https://github.com/hyochan/react-native-nitro-sound/pull/877))
+- stop installing slider into consumer apps ([#875](https://github.com/hyochan/react-native-nitro-sound/pull/875))
+- resolve open security advisories in the lockfile ([#874](https://github.com/hyochan/react-native-nitro-sound/pull/874))
+
+### 📦 Dependency Updates
+
+2 dependency bump(s) — see the [full diff](https://github.com/hyochan/react-native-nitro-sound/compare/0.2.21...0.2.22) for details.
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.21...0.2.22
+
+---
+
+
 ## [0.2.21] — 2026-11-19
 
 
