@@ -29,7 +29,7 @@ regenerated before native builds or publication.
 
 - Library version: `0.2.22`
 - Package manager: Yarn `4.18.0`
-- Node baseline: `.nvmrc` `22.21.0`; package engines `>=22.21.0`
+- Node baseline: `.nvmrc` `22.23.5`; package engines `>=22.21.0`
 - React Native Nitro Modules: development `0.37.2`, peer `>=0.37.2`
 - Nitrogen: `0.37.2`
 - Example React Native: `0.88.1`, React `19.3.0`; Expo `58.1.0`
