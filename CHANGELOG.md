@@ -1,5 +1,23 @@
 # Changelogs
 
+## [0.2.23] — 2026-11-30
+
+
+### 🐛 Bug Fixes
+
+- ship the config plugin in the npm package ([#882](https://github.com/hyochan/react-native-nitro-sound/pull/882))
+
+### 📦 Dependency Updates
+
+2 dependency bump(s) — see the [full diff](https://github.com/hyochan/react-native-nitro-sound/compare/0.2.22...0.2.23) for details.
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.22...0.2.23
+
+---
+
+
 ## [0.2.22] — 2026-11-29
 
 
