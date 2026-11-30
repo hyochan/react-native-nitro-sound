@@ -112,9 +112,15 @@
     "typescript": "~6.0.3"
   },
   "peerDependencies": {
+    "expo": ">=50.0.0",
     "react": "*",
     "react-native": "*",
     "react-native-nitro-modules": ">=0.37.2"
+  },
+  "peerDependenciesMeta": {
+    "expo": {
+      "optional": true
+    }
   },
   "resolutions": {
     "eslint-plugin-ft-flow": "^3.0.11",

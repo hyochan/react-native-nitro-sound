@@ -13356,9 +13356,13 @@ __metadata:
     turbo: "npm:^2.11.13"
     typescript: "npm:~6.0.3"
   peerDependencies:
+    expo: ">=50.0.0"
     react: "*"
     react-native: "*"
     react-native-nitro-modules: ">=0.37.2"
+  peerDependenciesMeta:
+    expo:
+      optional: true
   languageName: unknown
   linkType: soft
 
