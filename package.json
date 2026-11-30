@@ -13,6 +13,7 @@
       "react-native": "./src/index.tsx",
       "browser": "./lib/module/index.web.js"
     },
+    "./app.plugin.js": "./app.plugin.js",
     "./package.json": "./package.json"
   },
   "files": [
@@ -25,6 +26,8 @@
     "nitro.json",
     "*.podspec",
     "react-native.config.js",
+    "app.plugin.js",
+    "plugin/build",
     "!ios/build",
     "!android/build",
     "!android/gradle",
@@ -43,7 +46,8 @@
     "lint": "eslint \"**/*.{js,ts,tsx}\"",
     "lint:fix": "eslint \"**/*.{js,ts,tsx}\" --fix",
     "clean": "del-cli android/build example/android/build example/android/app/build example/ios/build lib",
-    "prepare": "husky && tsx scripts/check-nitro-versions.ts && bob build",
+    "prepare": "husky && tsx scripts/check-nitro-versions.ts && bob build && yarn build:plugin",
+    "build:plugin": "tsc -p plugin/tsconfig.json",
     "nitrogen": "nitrogen && ./scripts/fix-nitrogen-swift.sh",
     "release": "release-it --only-version",
     "web": "yarn workspace react-native-nitro-sound-example web",

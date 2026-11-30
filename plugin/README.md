@@ -53,5 +53,7 @@ To build the plugin:
 ```bash
 # From the repository root
 yarn install --immutable
-bun run --cwd plugin build
+yarn build:plugin
 ```
+
+`yarn prepare` also builds it, so `plugin/build` is part of every published package.
