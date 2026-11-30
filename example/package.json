@@ -48,6 +48,6 @@
     "webpack-dev-server": "^6.1.0"
   },
   "engines": {
-    "node": ">=22.21.0"
+    "node": ">=22.23.5"
   }
 }
