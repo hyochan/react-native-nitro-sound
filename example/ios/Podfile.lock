@@ -38,7 +38,7 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - NitroSound (0.2.22):
+  - NitroSound (0.2.23):
     - hermes-engine
     - NitroModules
     - RCTRequired
@@ -1517,7 +1517,7 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - react-native-video (6.19.3):
+  - react-native-video (6.20.0):
     - hermes-engine
     - RCTRequired
     - RCTTypeSafety
@@ -1531,7 +1531,7 @@ PODS:
     - React-graphics
     - React-ImageManager
     - React-jsi
-    - react-native-video/Video (= 6.19.3)
+    - react-native-video/Video (= 6.20.0)
     - React-NativeModulesApple
     - React-RCTFabric
     - React-renderercss
@@ -1541,7 +1541,7 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - react-native-video/Fabric (6.19.3):
+  - react-native-video/Fabric (6.20.0):
     - hermes-engine
     - RCTRequired
     - RCTTypeSafety
@@ -1564,7 +1564,7 @@ PODS:
     - ReactCommon/turbomodule/core
     - ReactNativeDependencies
     - Yoga
-  - react-native-video/Video (6.19.3):
+  - react-native-video/Video (6.20.0):
     - hermes-engine
     - RCTRequired
     - RCTTypeSafety
@@ -2273,7 +2273,7 @@ SPEC CHECKSUMS:
   glog: 3cf7cb46f743c4bc758ae3e6d9c15bd1b4cfd6d4
   hermes-engine: 79484fc4e58f328d01b9339ef899ca633d3702ee
   NitroModules: f1a11047ebbb0202a7d0033d6e99ad0527d34b00
-  NitroSound: 20d9fe483184b467ea59fa536ed64b6f0af70c9f
+  NitroSound: 0793d883b39d8fe64bd2a05019c6aca859bea63c
   RCT-Folly: 82921e585c0400eda46fac1068297aa9dfb035e4
   RCTDeprecation: c62b9b3fbf0d26b76755f3ebd1c913a4fb469dde
   RCTRequired: d0563e2484633b657976195f0543e180133afd3a
@@ -2316,7 +2316,7 @@ SPEC CHECKSUMS:
   React-mutationobservernativemodule: b97a67c29f724d18a92379e7390f24350acb433a
   react-native-safe-area-context: 56700b839169ce88ffcec68c40447916fe512462
   react-native-slider: 5f655882a4ec96c21d705abb305419c257a2f12b
-  react-native-video: 8260e0ba520f0518a062fcdfaea2a86d2aa8190a
+  react-native-video: 9644078c9b5707028822e60ae886d571e8ad0f0c
   React-NativeModulesApple: 8cfb2f308f48c48068c96b932e7f0e4297c23342
   React-networking: 3325cf73ecbdaacab0da91260b094baf36061a56
   React-oscompat: a776760fdfa152e12114f8c30d833963daac27e1
