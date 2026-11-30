@@ -159,6 +159,26 @@ After installing the packages, follow these steps:
    };
    ```
 
+4. **Expo Setup** (development builds and prebuild; Expo Go cannot load Nitro modules):
+   Add the config plugin to `app.json` or `app.config.js`. It adds `NSMicrophoneUsageDescription` on iOS and the `RECORD_AUDIO`, `READ_EXTERNAL_STORAGE` and `WRITE_EXTERNAL_STORAGE` permissions on Android when you run `npx expo prebuild`:
+
+   ```json
+   {
+     "expo": {
+       "plugins": [
+         [
+           "react-native-nitro-sound",
+           {
+             "microphonePermissionText": "This app needs access to your microphone to record audio."
+           }
+         ]
+       ]
+     }
+   }
+   ```
+
+   `microphonePermissionText` is optional; use `"react-native-nitro-sound"` on its own for the default text. The plugin ships from version 0.2.23.
+
 > **Note**: The `nitrogen` command is already run during the library's build process. You don't need to run it in your application.
 
 ## Platform-specific Configuration

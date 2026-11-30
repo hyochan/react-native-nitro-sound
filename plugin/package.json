@@ -5,9 +5,7 @@
   "main": "build/index.js",
   "types": "build/index.d.ts",
   "scripts": {
-    "sync-version": "node scripts/sync-version.js",
-    "build": "bun run sync-version && tsc",
-    "prepare": "bun run build"
+    "build": "tsc"
   },
   "keywords": [
     "expo",

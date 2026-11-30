@@ -6,12 +6,9 @@ import {
   withInfoPlist,
 } from 'expo/config-plugins';
 
-import { version } from './version';
-
-const pkg = {
-  name: 'react-native-nitro-sound',
-  version,
-};
+// Resolved at runtime from plugin/build/, so the version always matches the
+// installed package instead of a copy generated at build time.
+const pkg: { name: string; version: string } = require('../../package.json');
 
 // Global flag to prevent duplicate logs
 let hasLoggedPluginExecution = false;
