@@ -33,7 +33,7 @@
 
 - Conventional Commits enforced via commitlint (e.g., `feat: add playback speed`).
 - Hooks (lefthook): pre-commit runs `eslint` and `tsc`; commit message is linted.
-- PRs: include a clear description, linked issues, platform impact, and updated docs (e.g., `README.md`, `docs/MIGRATION.md`). If native changes, verify on both iOS and Android; update the `example/` app if behavior changes.
+- PRs: include a clear description, linked issues, platform impact, and updated docs (e.g., `README.md`, `docs/FAQ.md`, release notes). If native changes, verify on both iOS and Android; update the `example/` app if behavior changes.
 - Exception: documentation, agent-workflow, and housekeeping changes whose every path is in the qualifying scope of `$loop-review-self` may land directly on `main` through that skill. Product code, native code, Nitro specs and generated bindings, and `package.json` always go through a PR.
 
 ## Architecture Notes
