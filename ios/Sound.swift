@@ -1005,13 +1005,18 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         let promise = Promise<String>()
 
         HybridSound.sessionQueue.async {
-            self.settleObservedFinish()
             if let player = self.audioPlayer {
-                // Seeking never stops a playing player, so one that was playing
-                // before the seek and is not after it finished in between. The
-                // seek moves it off the start, which would hide that finish
-                // from a later resume, so it is settled here.
+                // The seek moves the player off the start, which would hide a
+                // finish from a later resume, so any finish is settled here.
+                // isPlaying is read once, first. A player that is not playing
+                // cannot start or finish before the seek, so an ended run is
+                // settled deterministically. A seek never stops a playing
+                // player, so one that was playing and is not after the seek
+                // finished in between.
                 let wasPlaying = player.isPlaying
+                if !wasPlaying {
+                    self.settleObservedFinish()
+                }
                 player.currentTime = time / 1000.0 // Convert ms to seconds
                 if wasPlaying && !player.isPlaying {
                     self.settleFinish(player)
