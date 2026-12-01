@@ -18,8 +18,15 @@ Starting a recording or playback interrupts other apps such as Apple Music or po
 
 - `stopRecorder()` finishes;
 - a recording start fails before recording begins (microphone permission denied, or session or recorder setup failed), or `stopRecorder()` is called after a later failure;
-- `stopPlayer()` stops a player;
+- `stopPlayer()` stops a player, or cancels a `startPlayer()` that is still loading;
 - playback reaches the end of the file;
-- `startPlayer()` fails.
+- `startPlayer()` fails;
+- `dispose()` is called on an instance that is recording, playing, or starting either.
 
-The session stays active while any instance from `createSound()` has a recorder or a playing or paused player, so stopping one of them does not cut off the others. Pausing does not release the session. If you call `stopRecorder()` while a `startRecorder()` call is still pending (for example, while the microphone permission prompt is showing), the session can be released under that start, so await `startRecorder()` before stopping.
+The session stays active while any instance from `createSound()` has a recorder, a playing or paused player, or a start in progress, so stopping one of them does not cut off the others. Pausing does not release the session.
+
+Calls on one instance take effect in the order you make them:
+
+- A `startPlayer()` that is still loading is cancelled by a later `startPlayer()` or `stopPlayer()` on the same instance, and rejects with `Player start was superseded`. A new `startPlayer()` also stops the track that instance was playing.
+- A `stopRecorder()` made while `startRecorder()` is still pending (for example, while the microphone permission prompt is showing) cancels that start, which rejects with `Recording was stopped before it started`. Since nothing was recorded, that `stopRecorder()` resolves with `"recorder already stopped"` rather than a file path. `dispose()` cancels a pending start the same way.
+- Several `stopRecorder()` calls made while one stop is in progress all resolve with the same file path.
