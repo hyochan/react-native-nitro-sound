@@ -937,12 +937,21 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 // ended is not marked paused, so its finish callback still
                 // releases the session and reports the end.
                 if player.isPlaying {
+                    let positionBefore = player.currentTime
                     // Set before pause() so a timer tick that observes
                     // isPlaying == false never mistakes this pause for the end
                     // of playback.
                     self.isPausedByUser = true
                     player.pause()
                     self.stopPlayTimer()
+                    // The track can end between the isPlaying check and
+                    // pause(). A finished player rewinds, so a position that
+                    // went backwards means it finished rather than paused:
+                    // settle that finish now instead of masking it.
+                    if player.currentTime < positionBefore {
+                        self.isPausedByUser = false
+                        self.settleObservedFinish()
+                    }
                 }
                 promise.resolve(withResult: "Player paused")
             } else {
@@ -1455,13 +1464,20 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // finish a pause, resume or seek already settled is ignored too, however
     // late it arrives and whatever that operation did to the player.
     private func handlePlaybackFinished(_ player: AVAudioPlayer) {
-        guard player === self.audioPlayer, !player.isPlaying else {
+        guard player === self.audioPlayer else {
             print("🎵 Finish callback is stale, ignoring")
             return
         }
+        // Consumed first, whatever the player does now, so a settled finish's
+        // callback that arrives while a resumed run plays cannot later stand
+        // in for that run's own finish.
         if self.settledFinishCallbacks > 0 {
             self.settledFinishCallbacks -= 1
             print("🎵 Finish already settled, ignoring its callback")
+            return
+        }
+        guard !player.isPlaying else {
+            print("🎵 Finish callback is stale, ignoring")
             return
         }
         self.finishPlayback(player)
