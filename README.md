@@ -250,7 +250,7 @@ The default recording path is app-private storage, so legacy external-storage pe
 | pauseRecorder             |                                                  | `Promise<string>` | Pause recording                                       |
 | resumeRecorder            |                                                  | `Promise<string>` | Resume recording                                      |
 | stopRecorder              |                                                  | `Promise<string>` | Stop recording and return file path. On iOS and Android, extra calls after a recording resolve with the same file path; on Web they reject. On iOS, a stop that cancels a still-pending `startRecorder()` resolves with `"recorder already stopped"` instead of a path |
-| startPlayer               | `string?` uri, `Record<string, string>?` headers | `Promise<string>` | Start playback with optional URI and HTTP headers. On iOS, a later `startPlayer()` or `stopPlayer()` on the same instance rejects a start that is still loading with `"Player start was superseded"`. Android rejects superseded starts too, but in the order its background start tasks register rather than call order, so an earlier call can supersede a later one, and a `stopPlayer()` made right after `startPlayer()` can run before the start is registered and not cancel it |
+| startPlayer               | `string?` uri, `Record<string, string>?` headers | `Promise<string>` | Start playback with a URI and optional HTTP headers. The URI is required on iOS and Android; on Web it defaults to the last recording. On iOS and Android, a later `startPlayer()` or `stopPlayer()` on the same instance rejects a start that is still loading with `"Player start was superseded"`, in call order. On Android, a `startPlayer()` without a URI rejects with `"URI is required"` and leaves the current or loading start untouched |
 | stopPlayer                |                                                  | `Promise<string>` | Stop playback                                         |
 | pausePlayer               |                                                  | `Promise<string>` | Pause playback                                        |
 | resumePlayer              |                                                  | `Promise<string>` | Resume playback                                       |
@@ -293,9 +293,12 @@ const onStartRecord = async () => {
   console.log('Recording started:', result);
 };
 
+let recordedPath: string | undefined;
+
 const onStopRecord = async () => {
   const result = await Sound.stopRecorder();
   Sound.removeRecordBackListener();
+  recordedPath = result;
   console.log('Recording stopped:', result);
 };
 
@@ -329,7 +332,8 @@ const onStartPlay = async () => {
     setCurrentPosition(0);
   });
 
-  const result = await Sound.startPlayer();
+  // iOS and Android need the file to play; pass the recording's path.
+  const result = await Sound.startPlayer(recordedPath);
   console.log('Playback started:', result);
 };
 

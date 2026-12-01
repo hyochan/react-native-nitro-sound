@@ -355,42 +355,61 @@ class HybridSound : HybridSoundSpec() {
     ): Promise<String> {
         val promise = Promise<String>()
         val isPromiseSettled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        if (uri == null) {
+            promise.reject(Exception("URI is required"))
+            return promise
+        }
+
+        val rejectSuperseded = {
+            if (isPromiseSettled.compareAndSet(false, true)) {
+                promise.reject(Exception("Player start was superseded"))
+            }
+        }
+
+        // Take this start's generation and supersede the previous start or
+        // player here, on the calling thread, so starts and stops take effect
+        // in the order they were called. Registering inside the coroutine let
+        // a later stopPlayer() or startPlayer() run first and miss this start.
+        val generation: Long
+        val previousPlayer: MediaPlayer?
+        val previousPreparingPlayer: MediaPlayer?
+        val cancelPreviousStart: (() -> Unit)?
+        synchronized(mediaPlayerLock) {
+            generation = ++playerGeneration
+            previousPlayer = mediaPlayer
+            previousPreparingPlayer = preparingMediaPlayer
+            cancelPreviousStart = playerStartCancellation
+            mediaPlayer = null
+            preparingMediaPlayer = null
+            playerStartCancellation = rejectSuperseded
+        }
+        cancelPreviousStart?.invoke()
         stopPlayTimer()
 
         // Return immediately and process in background
         CoroutineScope(Dispatchers.IO).launch {
-            if (uri == null) {
-                if (isPromiseSettled.compareAndSet(false, true)) {
-                    promise.reject(Exception("URI is required"))
-                }
-                return@launch
-            }
-
-            val player = MediaPlayer()
-            var generation = 0L
-            val rejectSuperseded = {
-                if (isPromiseSettled.compareAndSet(false, true)) {
-                    promise.reject(Exception("Player start was superseded"))
-                }
-            }
-
-            val previousPlayer: MediaPlayer?
-            val previousPreparingPlayer: MediaPlayer?
-            val cancelPreviousStart: (() -> Unit)?
-            synchronized(mediaPlayerLock) {
-                generation = ++playerGeneration
-                previousPlayer = mediaPlayer
-                previousPreparingPlayer = preparingMediaPlayer
-                cancelPreviousStart = playerStartCancellation
-                mediaPlayer = null
-                preparingMediaPlayer = player
-                playerStartCancellation = rejectSuperseded
-            }
-
-            cancelPreviousStart?.invoke()
             previousPlayer?.let(::releaseMediaPlayer)
             if (previousPreparingPlayer !== previousPlayer) {
                 previousPreparingPlayer?.let(::releaseMediaPlayer)
+            }
+
+            // Created here, off the JS thread, so its callbacks keep using the
+            // main looper. Adopted only if no later start or stop came first;
+            // that call already rejected this start.
+            val player = MediaPlayer()
+            val adopted = synchronized(mediaPlayerLock) {
+                if (playerGeneration == generation) {
+                    preparingMediaPlayer = player
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!adopted) {
+                releaseMediaPlayer(player)
+                rejectSuperseded()
+                return@launch
             }
 
             try {
@@ -601,24 +620,27 @@ class HybridSound : HybridSoundSpec() {
     override fun stopPlayer(): Promise<String> {
         val promise = Promise<String>()
 
-        // Return immediately and process in background
+        // Detach the player and cancel a pending start here, on the calling
+        // thread, so a stopPlayer() made right after startPlayer() always
+        // finds that start and rejects it as superseded.
+        val player: MediaPlayer?
+        val preparingPlayer: MediaPlayer?
+        val cancelPendingStart: (() -> Unit)?
+        synchronized(mediaPlayerLock) {
+            playerGeneration++
+            player = mediaPlayer
+            preparingPlayer = preparingMediaPlayer
+            cancelPendingStart = playerStartCancellation
+            mediaPlayer = null
+            preparingMediaPlayer = null
+            playerStartCancellation = null
+        }
+        cancelPendingStart?.invoke()
+        stopPlayTimer()
+
+        // Return immediately and release in background
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val player: MediaPlayer?
-                val preparingPlayer: MediaPlayer?
-                val cancelPendingStart: (() -> Unit)?
-                synchronized(mediaPlayerLock) {
-                    playerGeneration++
-                    player = mediaPlayer
-                    preparingPlayer = preparingMediaPlayer
-                    cancelPendingStart = playerStartCancellation
-                    mediaPlayer = null
-                    preparingMediaPlayer = null
-                    playerStartCancellation = null
-                }
-
-                stopPlayTimer()
-                cancelPendingStart?.invoke()
                 player?.let(::releaseMediaPlayer)
                 if (preparingPlayer !== player) {
                     preparingPlayer?.let(::releaseMediaPlayer)
@@ -626,31 +648,6 @@ class HybridSound : HybridSoundSpec() {
 
                 promise.resolve("Player stopped")
             } catch (e: Exception) {
-                // Ensure cleanup even if error occurs
-                val player: MediaPlayer?
-                val preparingPlayer: MediaPlayer?
-                val cancelPendingStart: (() -> Unit)?
-                try {
-                    synchronized(mediaPlayerLock) {
-                        playerGeneration++
-                        player = mediaPlayer
-                        preparingPlayer = preparingMediaPlayer
-                        cancelPendingStart = playerStartCancellation
-                        mediaPlayer = null
-                        preparingMediaPlayer = null
-                        playerStartCancellation = null
-                    }
-
-                    stopPlayTimer()
-                    cancelPendingStart?.invoke()
-                    player?.let(::releaseMediaPlayer)
-                    if (preparingPlayer !== player) {
-                        preparingPlayer?.let(::releaseMediaPlayer)
-                    }
-                } catch (_: Exception) {
-                    // Ignore errors during cleanup
-                }
-
                 promise.reject(e)
             }
         }
