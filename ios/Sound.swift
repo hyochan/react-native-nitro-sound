@@ -952,7 +952,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                     // settle that finish now instead of masking it.
                     if player.currentTime < positionBefore {
                         self.isPausedByUser = false
-                        self.settleObservedFinish()
+                        self.settleFinish(player)
                     }
                 }
                 promise.resolve(withResult: "Player paused")
@@ -1007,7 +1007,15 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         HybridSound.sessionQueue.async {
             self.settleObservedFinish()
             if let player = self.audioPlayer {
+                // Seeking never stops a playing player, so one that was playing
+                // before the seek and is not after it finished in between. The
+                // seek moves it off the start, which would hide that finish
+                // from a later resume, so it is settled here.
+                let wasPlaying = player.isPlaying
                 player.currentTime = time / 1000.0 // Convert ms to seconds
+                if wasPlaying && !player.isPlaying {
+                    self.settleFinish(player)
+                }
                 promise.resolve(withResult: "Seek completed to \(time)ms")
             } else {
                 promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
@@ -1502,10 +1510,17 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // callback that follows is then ignored.
     private func settleObservedFinish() {
         guard let player = self.audioPlayer,
-              self.playerOwnsSession,
-              !self.isPausedByUser,
               !player.isPlaying,
               player.currentTime <= 0.001 else { return }
+        self.settleFinish(player)
+    }
+
+    // Settles a finish of the current run that an operation observed before
+    // its callback: ends the run now and counts the callback still to come.
+    private func settleFinish(_ player: AVAudioPlayer) {
+        guard player === self.audioPlayer,
+              self.playerOwnsSession,
+              !self.isPausedByUser else { return }
         print("🎵 Settling a finish observed before its callback")
         self.finishPlayback(player)
         self.settledFinishCallbacks += 1
