@@ -35,7 +35,29 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // Identifies one playback run. startPlayer(), stopPlayer() and a resume
     // each begin a new run, so a timer tick, finish callback or end event from
     // an earlier run cannot act on the current one.
-    private var playbackRun = 0
+    private var playbackRun = 0 {
+        didSet { playbackRunSnapshot.set(playbackRun) }
+    }
+    // A copy of playbackRun the AVAudioPlayer delegate reads on main, to stamp
+    // a finish callback with the run that was playing when it fired.
+    private let playbackRunSnapshot = LockedRun()
+
+    private final class LockedRun {
+        private let lock = NSLock()
+        private var value = 0
+
+        func get() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        func set(_ newValue: Int) {
+            lock.lock()
+            value = newValue
+            lock.unlock()
+        }
+    }
     // The run whose playback-end events were already emitted. The play timer
     // and the finish callback both report the end; only the first one counts.
     private var endEmittedRun: Int?
@@ -1441,23 +1463,18 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     }
 
     // Playback that runs to the end never reaches stopPlayer(), so interrupted
-    // apps would stay paused. Runs on sessionQueue. Ignored when the player was
-    // stopped or replaced since, or was resumed after it ended; that newer
-    // playback reports its own end.
-    //
-    // A player rewinds to the start when it finishes. A callback that finds
-    // it paused partway through is from an earlier run that was resumed and
-    // paused again before the callback ran, and must not end that run. One
-    // that finds it paused at the start is this run's real finish, with a
-    // pause that raced the end of the track; it still releases and reports.
-    private func handlePlaybackFinished(_ player: AVAudioPlayer) {
-        let pausedPartway = self.isPausedByUser && player.currentTime > 0
-        guard player === self.audioPlayer, !player.isPlaying, !pausedPartway else {
+    // apps would stay paused. Runs on sessionQueue, for the run that was
+    // playing when the callback fired. Ignored when a later start, stop or
+    // resume has begun a new run since, however that run was paused or
+    // seeked; that newer playback reports its own end. A pause that raced
+    // the end of the track does not change the run, so its finish still
+    // releases and reports.
+    private func handlePlaybackFinished(_ player: AVAudioPlayer, run: Int) {
+        guard player === self.audioPlayer, run == self.playbackRun, !player.isPlaying else {
             print("🎵 Finish callback is stale, ignoring")
             return
         }
         self.isPausedByUser = false
-        let run = self.playbackRun
 
         if self.playerOwnsSession {
             self.playerOwnsSession = false
@@ -1606,8 +1623,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
             print("🎵 AVAudioPlayer finished playing. success=\(flag)")
             guard let owner = owner else { return }
+            let run = owner.playbackRunSnapshot.get()
             HybridSound.sessionQueue.async {
-                owner.handlePlaybackFinished(player)
+                owner.handlePlaybackFinished(player, run: run)
             }
         }
 
