@@ -1443,14 +1443,20 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // Playback that runs to the end never reaches stopPlayer(), so interrupted
     // apps would stay paused. Runs on sessionQueue. Ignored when the player was
     // stopped or replaced since, or was resumed after it ended; that newer
-    // playback reports its own end. A paused player cannot finish, so a
-    // callback that finds it paused is from an earlier run that was resumed
-    // and paused again before the callback ran, and must not end that run.
+    // playback reports its own end.
+    //
+    // A player rewinds to the start when it finishes. A callback that finds
+    // it paused partway through is from an earlier run that was resumed and
+    // paused again before the callback ran, and must not end that run. One
+    // that finds it paused at the start is this run's real finish, with a
+    // pause that raced the end of the track; it still releases and reports.
     private func handlePlaybackFinished(_ player: AVAudioPlayer) {
-        guard player === self.audioPlayer, !player.isPlaying, !self.isPausedByUser else {
+        let pausedPartway = self.isPausedByUser && player.currentTime > 0
+        guard player === self.audioPlayer, !player.isPlaying, !pausedPartway else {
             print("🎵 Finish callback is stale, ignoring")
             return
         }
+        self.isPausedByUser = false
         let run = self.playbackRun
 
         if self.playerOwnsSession {
