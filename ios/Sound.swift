@@ -74,10 +74,17 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
     // One recorder start. Consumed exactly once: by stopRecorder(), by the
     // start's own failure, or by disposal, whichever comes first. Consumed on
-    // sessionQueue; the start's main-thread steps read it to stop early.
+    // sessionQueue; the start's other steps read it and stop once it is.
+    // Also settles the start's promise, exactly once.
     private final class RecorderClaim {
+        private let promise: Promise<String>
         private let lock = NSLock()
         private var consumed = false
+        private var settled = false
+
+        init(promise: Promise<String>) {
+            self.promise = promise
+        }
 
         var isConsumed: Bool {
             lock.lock()
@@ -90,6 +97,31 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             defer { lock.unlock() }
             if consumed { return false }
             consumed = true
+            return true
+        }
+
+        // Cancels the start for stopRecorder(), dispose() or deinit: consumes
+        // the claim and rejects the start now, instead of when its permission
+        // prompt or setup ends. Returns whether this call consumed it.
+        func cancel() -> Bool {
+            guard consume() else { return false }
+            reject("Recording was stopped before it started")
+            return true
+        }
+
+        func resolve(_ uri: String) {
+            if markSettled() { promise.resolve(withResult: uri) }
+        }
+
+        func reject(_ message: String) {
+            if markSettled() { promise.reject(withError: RuntimeError.error(withMessage: message)) }
+        }
+
+        private func markSettled() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if settled { return false }
+            settled = true
             return true
         }
     }
@@ -120,18 +152,21 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
     public func startRecorder(uri: String?, audioSets: AudioSet?, meteringEnabled: Bool?) throws -> Promise<String> {
         let promise = Promise<String>()
-        let claim = RecorderClaim()
+        let claim = RecorderClaim(promise: promise)
 
         // Return immediately to prevent UI blocking
         HybridSound.sessionQueue.async { [weak self] in
             guard let self = self else {
-                promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
+                claim.reject("Self is nil")
                 return
             }
 
             // Marks this start as a session owner before activation, in the
             // same step, so no release can run in between.
             self.recorderClaim = claim
+            // A stop from here on returns this attempt's file, or nothing if
+            // it is cancelled, never an earlier recording's.
+            self.lastRecordingURI = nil
             let session = AVAudioSession.sharedInstance()
 
             do {
@@ -143,8 +178,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 try session.setActive(true)
             } catch {
                 print("🎙️ Audio session setup failed: \(error)")
-                self.failRecorderStartOnQueue(claim)
-                promise.reject(withError: RuntimeError.error(withMessage: "Audio session setup failed: \(error.localizedDescription)"))
+                self.failRecorderStartOnQueue(claim, "Audio session setup failed: \(error.localizedDescription)", activatedSinceCancel: false)
                 return
             }
 
@@ -159,7 +193,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                         if claim.consume() {
                             HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
                         }
-                        promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
+                        claim.reject("Self is nil")
                     }
                     return
                 }
@@ -167,10 +201,13 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 if allowed {
                     // Continue in background
                     DispatchQueue.global(qos: .userInitiated).async {
-                        self.setupAndStartRecording(uri: uri, audioSets: audioSets, meteringEnabled: meteringEnabled, claim: claim, promise: promise)
+                        self.setupAndStartRecording(uri: uri, audioSets: audioSets, meteringEnabled: meteringEnabled, claim: claim)
                     }
                 } else {
-                    self.failRecorderStart(claim, promise, "Recording permission denied. Please enable microphone access in Settings.")
+                    // Nothing was activated after the prompt, so a stop that
+                    // already released the session must not be followed by a
+                    // second release that could stop the host app's audio.
+                    self.failRecorderStart(claim, "Recording permission denied. Please enable microphone access in Settings.", activatedSinceCancel: false)
                 }
             }
         }
@@ -178,7 +215,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         return promise
     }
 
-    private func setupAndStartRecording(uri: String?, audioSets: AudioSet?, meteringEnabled: Bool?, claim: RecorderClaim, promise: Promise<String>) {
+    // Each step below first checks the claim. Once stopRecorder() or dispose()
+    // has consumed it, the start already rejected, and the remaining steps
+    // neither touch the caller's file nor activate the session again.
+    private func setupAndStartRecording(uri: String?, audioSets: AudioSet?, meteringEnabled: Bool?, claim: RecorderClaim) {
+        if claim.isConsumed { return }
         do {
             print("🎙️ Setting up recording...")
 
@@ -222,6 +263,8 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             recorder.isMeteringEnabled = meteringEnabled ?? false
             print("🎙️ Metering enabled: \(meteringEnabled ?? false)")
 
+            // prepareToRecord() creates or overwrites the file.
+            if claim.isConsumed { return }
             print("🎙️ Preparing to record...")
             let prepared = recorder.prepareToRecord()
             print("🎙️ Recorder prepared: \(prepared)")
@@ -231,19 +274,15 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             }
 
             // Every failure after this point gives back the start's claim
-            // before rejecting.
+            // before rejecting. These steps activate the session, so a
+            // failure releases even after a cancellation.
             let fail = { (message: String) in
-                self.failRecorderStart(claim, promise, message)
+                self.failRecorderStart(claim, message, activatedSinceCancel: true)
             }
 
             // Start recording on main queue
             DispatchQueue.main.async {
-                // stopRecorder() or dispose() may have cancelled this start
-                // while it was preparing; do not activate the session again.
-                if claim.isConsumed {
-                    self.cancelRecorderStart(promise)
-                    return
-                }
+                if claim.isConsumed { return }
                 print("🎙️ Starting recording...")
 
                 // Ensure audio session is active before recording
@@ -271,14 +310,12 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                     let maxAttempts = 3
 
                     func attemptRecording() {
-                        if claim.isConsumed {
-                            self.cancelRecorderStart(promise)
-                            return
-                        }
+                        if claim.isConsumed { return }
                         recordAttempts += 1
                         print("🎙️ Recording attempt \(recordAttempts)/\(maxAttempts)")
 
                         func configureAndStartRecording() {
+                            if claim.isConsumed { return }
                             // Check if session is still valid and not hijacked right before recording
                             let currentCategory = audioSession.category
                             let currentMode = audioSession.mode
@@ -338,7 +375,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                             print("🎙️ Recording started: \(started)")
 
                             if started {
-                                self.installStartedRecorder(recorder, claim: claim, fileURL: fileURL, promise: promise)
+                                self.installStartedRecorder(recorder, claim: claim, fileURL: fileURL)
                             } else if recordAttempts < maxAttempts {
                                 print("🎙️ Recording attempt \(recordAttempts) failed, retrying in 0.3s...")
 
@@ -407,6 +444,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
                                 // Step 2: Configure with mixing after delay
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                    if claim.isConsumed { return }
                                     do {
                                         let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
                                         try audioSession.setCategory(.playAndRecord,
@@ -419,6 +457,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
                                     // Step 3: Configure exclusive access after another delay
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                        if claim.isConsumed { return }
                                         do {
                                             let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
                                             try audioSession.setCategory(.playAndRecord,
@@ -473,18 +512,21 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             }
             // Setup failed before recording started; give back this start's
             // session claim.
-            self.failRecorderStart(claim, promise, "Recording setup failed: \(error.localizedDescription)")
+            self.failRecorderStart(claim, "Recording setup failed: \(error.localizedDescription)", activatedSinceCancel: false)
         }
     }
 
     // The start's last step. If stopRecorder() or disposal consumed the claim
-    // while the start was in flight, the start is cancelled: its recorder
-    // stops and the session is released unless another owner remains.
-    private func installStartedRecorder(_ recorder: AVAudioRecorder, claim: RecorderClaim, fileURL: URL, promise: Promise<String>) {
+    // while the start was in flight, the start was cancelled: record() has
+    // just activated the session again, so the recorder stops and the session
+    // is released unless another owner remains.
+    private func installStartedRecorder(_ recorder: AVAudioRecorder, claim: RecorderClaim, fileURL: URL) {
         HybridSound.sessionQueue.async {
             guard self.recorderClaim === claim, !claim.isConsumed else {
+                print("🎙️ Recorder start was stopped before recording began")
                 recorder.stop()
-                self.cancelRecorderStartOnQueue(promise)
+                _ = claim.cancel()
+                HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
                 return
             }
             if let previous = self.audioRecorder, previous !== recorder {
@@ -492,41 +534,28 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             }
             self.audioRecorder = recorder
             self.startRecordTimer(for: recorder)
-            promise.resolve(withResult: fileURL.absoluteString)
+            claim.resolve(fileURL.absoluteString)
         }
     }
 
-    // A recorder start that fails gives the session back. The idle check runs
-    // even when stopRecorder() or disposal already consumed the claim, since
-    // the start's own steps may have activated the session again since.
-    private func failRecorderStart(_ claim: RecorderClaim, _ promise: Promise<String>, _ message: String) {
+    // A recorder start that fails gives the session back when it still owns
+    // the claim. If stopRecorder() or disposal consumed it first, they already
+    // released; the start releases again only when its own steps may have
+    // activated the session since (`activatedSinceCancel`).
+    private func failRecorderStart(_ claim: RecorderClaim, _ message: String, activatedSinceCancel: Bool) {
         HybridSound.sessionQueue.async {
-            self.failRecorderStartOnQueue(claim)
-            promise.reject(withError: RuntimeError.error(withMessage: message))
+            self.failRecorderStartOnQueue(claim, message, activatedSinceCancel: activatedSinceCancel)
         }
     }
 
-    private func failRecorderStartOnQueue(_ claim: RecorderClaim) {
+    private func failRecorderStartOnQueue(_ claim: RecorderClaim, _ message: String, activatedSinceCancel: Bool) {
         if self.recorderClaim === claim {
             self.recorderClaim = nil
         }
-        _ = claim.consume()
-        HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
-    }
-
-    // Ends a start that stopRecorder() or disposal cancelled. Its claim is
-    // already consumed; the idle check covers any activation the start made
-    // after that.
-    private func cancelRecorderStart(_ promise: Promise<String>) {
-        HybridSound.sessionQueue.async {
-            self.cancelRecorderStartOnQueue(promise)
+        if claim.consume() || activatedSinceCancel {
+            HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
         }
-    }
-
-    private func cancelRecorderStartOnQueue(_ promise: Promise<String>) {
-        print("🎙️ Recorder start was stopped before recording began")
-        HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
-        promise.reject(withError: RuntimeError.error(withMessage: "Recording was stopped before it started"))
+        claim.reject(message)
     }
 
     public func pauseRecorder() throws -> Promise<String> {
@@ -575,10 +604,10 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             self.recorderClaim = nil
 
             guard let recorder = self.audioRecorder else {
-                if claim?.consume() == true {
+                if claim?.cancel() == true {
                     // A start is still in flight (in its permission prompt or
-                    // preparing). Consuming its claim cancels it, so there is
-                    // no recording to return.
+                    // preparing). Cancelling it rejects it now, and there is
+                    // no recording to return, now or on a repeated stop.
                     HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
                     promise.resolve(withResult: "recorder already stopped")
                     return
@@ -742,8 +771,10 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             player.volume = 1.0
         }
 
+        // Not prepared here: preparing can activate the session, and this
+        // start may already be superseded. play() prepares it once
+        // finishPlayerStart() confirms the start is still current.
         player.enableRate = true
-        player.prepareToPlay()
         return player
     }
 
@@ -1175,12 +1206,10 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             self.recordTimerRecorder = recorder
             self.recordTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self, weak recorder] _ in
                 HybridSound.sessionQueue.async {
-                    guard let self = self else { return }
-                    guard let recorder = recorder else {
-                        print("🎙️ Timer callback: recorder is gone, stopping timer")
-                        self.stopRecordTimer()
-                        return
-                    }
+                    // A tick of a recorder that is gone is dropped; its
+                    // timer was replaced or stopped, and stopping here could
+                    // stop a newer recorder's timer.
+                    guard let self = self, let recorder = recorder else { return }
                     self.recordTimerTick(recorder)
                 }
             }
@@ -1455,7 +1484,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             }
             if let claim = self.recorderClaim {
                 self.recorderClaim = nil
-                if claim.consume() {
+                if claim.cancel() {
                     release = true
                 }
             }
@@ -1489,7 +1518,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             var release = ownedSession
             // The permission callback of a start in its prompt may consume
             // the same claim; whichever comes first releases.
-            if claim?.consume() == true {
+            if claim?.cancel() == true {
                 release = true
             }
             if let start = pendingStart, start.finish() {

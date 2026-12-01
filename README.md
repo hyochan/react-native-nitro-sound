@@ -249,8 +249,8 @@ The default recording path is app-private storage, so legacy external-storage pe
 |                           |            `boolean?` meteringEnabled            |                   |                                                       |
 | pauseRecorder             |                                                  | `Promise<string>` | Pause recording                                       |
 | resumeRecorder            |                                                  | `Promise<string>` | Resume recording                                      |
-| stopRecorder              |                                                  | `Promise<string>` | Stop recording and return file path (idempotent — extra calls resolve with the same file path) |
-| startPlayer               | `string?` uri, `Record<string, string>?` headers | `Promise<string>` | Start playback with optional URI and HTTP headers. A later `startPlayer()` or `stopPlayer()` on the same instance rejects a start that is still loading with `"Player start was superseded"` |
+| stopRecorder              |                                                  | `Promise<string>` | Stop recording and return file path. On iOS and Android, extra calls after a recording resolve with the same file path; on Web they reject |
+| startPlayer               | `string?` uri, `Record<string, string>?` headers | `Promise<string>` | Start playback with optional URI and HTTP headers. On iOS and Android, a later `startPlayer()` or `stopPlayer()` on the same instance rejects a start that is still loading with `"Player start was superseded"` |
 | stopPlayer                |                                                  | `Promise<string>` | Stop playback                                         |
 | pausePlayer               |                                                  | `Promise<string>` | Pause playback                                        |
 | resumePlayer              |                                                  | `Promise<string>` | Resume playback                                       |
