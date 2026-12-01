@@ -935,9 +935,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             if let player = self.audioPlayer {
                 // Only a playing player is paused. A track that has already
                 // ended is not marked paused, so its finish callback still
-                // releases the session and reports the end.
+                // releases the session and reports the end. The position is
+                // read before the check: a finish after the check rewinds it,
+                // which the comparison below catches.
+                let positionBefore = player.currentTime
                 if player.isPlaying {
-                    let positionBefore = player.currentTime
                     // Set before pause() so a timer tick that observes
                     // isPlaying == false never mistakes this pause for the end
                     // of playback.
@@ -966,11 +968,19 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         let promise = Promise<String>()
 
         HybridSound.sessionQueue.async {
-            self.settleObservedFinish()
             guard let player = self.audioPlayer else {
                 promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
                 return
             }
+            // A playing player has nothing to resume and keeps its run, so a
+            // finish that follows belongs to that run. Read once, first: a
+            // player that is not playing cannot start or finish before play()
+            // below, so an ended run is settled deterministically.
+            if player.isPlaying {
+                promise.resolve(withResult: "Player resumed")
+                return
+            }
+            self.settleObservedFinish()
             player.enableRate = true
             player.rate = Float(self.playbackRate)
             // A paused player keeps its pause flag and session ownership when
