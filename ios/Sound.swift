@@ -78,9 +78,13 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // Also settles the start's promise, exactly once.
     private final class RecorderClaim {
         private let promise: Promise<String>
-        private let lock = NSLock()
+        // Recursive, so a step run by runIfLive can record its recorder.
+        private let lock = NSRecursiveLock()
         private var consumed = false
         private var settled = false
+        // The recorder this start has begun recording with, before it is
+        // installed. Set only inside runIfLive, so cancel() stops it.
+        private var startedRecorder: AVAudioRecorder?
 
         init(promise: Promise<String>) {
             self.promise = promise
@@ -100,11 +104,40 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             return true
         }
 
+        // Runs a step that touches the caller's file only while the claim is
+        // live, holding the lock throughout. cancel() takes the same lock, so
+        // it waits for a step already running, and no step starts after it.
+        // Returns false when the claim was already consumed.
+        func runIfLive(_ step: () -> Void) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if consumed { return false }
+            step()
+            return true
+        }
+
+        // Called from a runIfLive step once record() succeeds.
+        func recordStarted(_ recorder: AVAudioRecorder) {
+            lock.lock()
+            defer { lock.unlock() }
+            startedRecorder = recorder
+        }
+
         // Cancels the start for stopRecorder(), dispose() or deinit: consumes
-        // the claim and rejects the start now, instead of when its permission
-        // prompt or setup ends. Returns whether this call consumed it.
+        // the claim, stops a recorder the start has already begun, and rejects
+        // the start now, instead of when its permission prompt or setup ends.
+        // Returns whether this call consumed it.
         func cancel() -> Bool {
-            guard consume() else { return false }
+            lock.lock()
+            guard !consumed else {
+                lock.unlock()
+                return false
+            }
+            consumed = true
+            let recorder = startedRecorder
+            startedRecorder = nil
+            lock.unlock()
+            recorder?.stop()
             reject("Recording was stopped before it started")
             return true
         }
@@ -263,10 +296,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             recorder.isMeteringEnabled = meteringEnabled ?? false
             print("🎙️ Metering enabled: \(meteringEnabled ?? false)")
 
-            // prepareToRecord() creates or overwrites the file.
-            if claim.isConsumed { return }
+            // prepareToRecord() creates or overwrites the file, so it runs
+            // under the claim: a stop either waits for it or prevents it.
             print("🎙️ Preparing to record...")
-            let prepared = recorder.prepareToRecord()
+            var prepared = false
+            guard claim.runIfLive({ prepared = recorder.prepareToRecord() }) else { return }
             print("🎙️ Recorder prepared: \(prepared)")
 
             if !prepared {
@@ -359,7 +393,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                     let settings = self.getAudioSettings(audioSets: audioSets)
                                     recorder = try AVAudioRecorder(url: fileURL, settings: settings)
                                     recorder.isMeteringEnabled = meteringEnabled ?? false
-                                    let prepared = recorder.prepareToRecord()
+                                    var prepared = false
+                                    let current = recorder
+                                    guard claim.runIfLive({ prepared = current.prepareToRecord() }) else { return }
                                     print("🎙️ ✅ Recorder recreated and prepared: \(prepared)")
                                     if !prepared {
                                         throw NSError(domain: "AudioRecorder", code: -3, userInfo: [NSLocalizedDescriptionKey: "Failed to prepare recreated recorder"])
@@ -371,7 +407,14 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                 }
                             }
 
-                            let started = recorder.record()
+                            // Under the claim too: a stop that comes after
+                            // record() stops this recorder before it resolves.
+                            var started = false
+                            let current = recorder
+                            guard claim.runIfLive({
+                                started = current.record()
+                                if started { claim.recordStarted(current) }
+                            }) else { return }
                             print("🎙️ Recording started: \(started)")
 
                             if started {
