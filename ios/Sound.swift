@@ -627,7 +627,10 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             recorder.stop()
             self.audioRecorder = nil
             self.stopRecordTimer()
-            _ = claim?.consume()
+            // The claim is this recording's, whose start already resolved,
+            // or a newer start begun while it recorded; cancel() rejects
+            // that start so its promise does not hang.
+            _ = claim?.cancel()
 
             // Deactivate audio session and let interrupted apps (music,
             // podcasts) resume playback
