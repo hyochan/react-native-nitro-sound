@@ -1,5 +1,24 @@
 # Changelogs
 
+## [0.2.24] — 2026-12-01
+
+
+### 🐛 Bug Fixes
+
+- supersede player starts in call order ([#886](https://github.com/hyochan/react-native-nitro-sound/pull/886))
+- serialize player and recorder state on the session queue ([#885](https://github.com/hyochan/react-native-nitro-sound/pull/885))
+
+### 📦 Dependency Updates
+
+1 dependency bump(s) — see the [full diff](https://github.com/hyochan/react-native-nitro-sound/compare/0.2.23...0.2.24) for details.
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.23...0.2.24
+
+---
+
+
 ## [0.2.23] — 2026-11-30
 
 
