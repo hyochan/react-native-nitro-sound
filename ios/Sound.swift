@@ -19,19 +19,30 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
     // Small delay to ensure the audio session is fully active before recording starts
     private let audioSessionActivationDelay: TimeInterval = 0.1
+
+    // MARK: - State owned by sessionQueue
+    //
+    // Every player and recorder transition runs as one block on sessionQueue,
+    // the serial queue that also activates and releases the shared
+    // AVAudioSession. Nothing below is read or written anywhere else, so a
+    // transition never interleaves with another one or with a release. Main
+    // thread callbacks (timers, AVAudioPlayer delegate) only enqueue onto it,
+    // and work on it never waits for main, so the two cannot deadlock.
+
     private var audioRecorder: AVAudioRecorder?
     private var audioPlayer: AVAudioPlayer?
-    private var audioEngine: AVAudioEngine?
-    private var audioPlayerNode: AVAudioPlayerNode?
-    private var audioFile: AVAudioFile?
 
-    private var recordTimer: Timer?
-    private var playTimer: Timer?
-
-    private var recordBackListener: ((RecordBackType) -> Void)?
-    private var playBackListener: ((PlayBackType) -> Void)?
-    private var playbackEndListener: ((PlaybackEndType) -> Void)?
-    private var didEmitPlaybackEnd = false
+    // Identifies one playback run. startPlayer(), stopPlayer() and a resume
+    // each begin a new run, so a timer tick, finish callback or end event from
+    // an earlier run cannot act on the current one.
+    private var playbackRun = 0
+    // Finish callbacks still to arrive for finishes an operation on the queue
+    // already settled (see settleObservedFinish). Each is ignored when it
+    // arrives. Reset whenever the player changes.
+    private var settledFinishCallbacks = 0
+    // The run whose playback-end events were already emitted. The play timer
+    // and the finish callback both report the end; only the first one counts.
+    private var endEmittedRun: Int?
     // AVAudioPlayer.isPlaying is false for both "paused" and "finished", so the
     // play timer needs this to tell a user-initiated pause apart from the end
     // of playback — otherwise pausing emits a spurious playback-end event.
@@ -40,75 +51,200 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // natural end or stopPlayer() gives the session back. Pausing keeps it;
     // a finished player whose end was handled does not hold it.
     private var playerOwnsSession = false
+    // The startPlayer() between activating the session and play(). A newer
+    // startPlayer() or stopPlayer() supersedes it.
+    private var pendingPlayerStart: PlayerStart?
 
-    private var subscriptionDuration: TimeInterval = 0.06
-    private var playbackRate: Double = 1.0 // default 1x
-    private var recordingSession: AVAudioSession?
+    // The recorder start that owns the session, from before activation until
+    // stopRecorder(), a failed start, or disposal consumes it.
+    private var recorderClaim: RecorderClaim?
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingURI: String?
+
+    private var recordBackListener: ((RecordBackType) -> Void)?
+    private var playBackListener: ((PlayBackType) -> Void)?
+    private var playbackEndListener: ((PlaybackEndType) -> Void)?
+
+    private var subscriptionDuration: TimeInterval = 0.06
+    private var playbackRate: Double = 1.0 // default 1x
+
+    // MARK: - Timers (main thread only)
+
+    private var recordTimer: Timer?
+    private weak var recordTimerRecorder: AVAudioRecorder?
+    private var playTimer: Timer?
+    private var playTimerRun = 0
+
+    // One recorder start. Consumed exactly once: by stopRecorder(), by the
+    // start's own failure, or by disposal, whichever comes first. Consumed on
+    // sessionQueue; the start's other steps read it and stop once it is.
+    // Also settles the start's promise, exactly once.
+    private final class RecorderClaim {
+        private let promise: Promise<String>
+        // Recursive, so a step run by runIfLive can record its recorder.
+        private let lock = NSRecursiveLock()
+        private var consumed = false
+        private var settled = false
+        // The recorder this start has begun recording with, before it is
+        // installed. Set only inside runIfLive, so cancel() stops it.
+        private var startedRecorder: AVAudioRecorder?
+
+        init(promise: Promise<String>) {
+            self.promise = promise
+        }
+
+        var isConsumed: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return consumed
+        }
+
+        func consume() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if consumed { return false }
+            consumed = true
+            return true
+        }
+
+        // Runs a step that touches the caller's file only while the claim is
+        // live, holding the lock throughout. cancel() takes the same lock, so
+        // it waits for a step already running, and no step starts after it.
+        // Returns false when the claim was already consumed.
+        func runIfLive(_ step: () -> Void) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if consumed { return false }
+            step()
+            return true
+        }
+
+        // Called from a runIfLive step once record() succeeds.
+        func recordStarted(_ recorder: AVAudioRecorder) {
+            lock.lock()
+            defer { lock.unlock() }
+            startedRecorder = recorder
+        }
+
+        // Cancels the start for stopRecorder(), dispose() or deinit: consumes
+        // the claim, stops a recorder the start has already begun, and rejects
+        // the start now, instead of when its permission prompt or setup ends.
+        // Returns whether this call consumed it.
+        func cancel() -> Bool {
+            lock.lock()
+            guard !consumed else {
+                lock.unlock()
+                return false
+            }
+            consumed = true
+            let recorder = startedRecorder
+            startedRecorder = nil
+            lock.unlock()
+            recorder?.stop()
+            reject("Recording was stopped before it started")
+            return true
+        }
+
+        func resolve(_ uri: String) {
+            if markSettled() { promise.resolve(withResult: uri) }
+        }
+
+        func reject(_ message: String) {
+            if markSettled() { promise.reject(withError: RuntimeError.error(withMessage: message)) }
+        }
+
+        private func markSettled() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if settled { return false }
+            settled = true
+            return true
+        }
+    }
+
+    // One startPlayer() call between activating the session and play().
+    // Accessed on sessionQueue.
+    private final class PlayerStart {
+        let run: Int
+        let promise: Promise<String>
+        private(set) var isFinished = false
+
+        init(run: Int, promise: Promise<String>) {
+            self.run = run
+            self.promise = promise
+        }
+
+        // Ends the start's hold on the session. Returns false if it already
+        // ended, so the pending count and the promise settle once.
+        func finish() -> Bool {
+            if isFinished { return false }
+            isFinished = true
+            HybridSound.pendingPlayerStarts -= 1
+            return true
+        }
+    }
 
     // MARK: - Recording Methods
 
     public func startRecorder(uri: String?, audioSets: AudioSet?, meteringEnabled: Bool?) throws -> Promise<String> {
         let promise = Promise<String>()
-        
+        let claim = RecorderClaim(promise: promise)
+
         // Return immediately to prevent UI blocking
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        HybridSound.sessionQueue.async { [weak self] in
             guard let self = self else {
-                promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
+                claim.reject("Self is nil")
                 return
             }
 
-            do {
-                // Setup audio session in background. Use a local reference:
-                // stopRecorder() can clear recordingSession while this start
-                // is in flight, and the permission request must still settle
-                // the promise.
-                let session = AVAudioSession.sharedInstance()
-                self.recordingSession = session
+            // Marks this start as a session owner before activation, in the
+            // same step, so no release can run in between.
+            self.recorderClaim = claim
+            // A stop from here on returns this attempt's file, or nothing if
+            // it is cancelled, never an earlier recording's.
+            self.lastRecordingURI = nil
+            let session = AVAudioSession.sharedInstance()
 
+            do {
                 // Apply AVModeIOS if provided
                 let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
-
-                // Activate on the session queue, ordered with every release;
-                // recordingSession already marks this start as an owner.
-                try HybridSound.onSessionQueue {
-                    try session.setCategory(.playAndRecord,
-                                            mode: sessionMode,
-                                            options: [.defaultToSpeaker, .allowBluetoothHFP])
-                    try session.setActive(true)
-                }
-
-                print("🎙️ Audio session set up successfully")
-
-                // Request permission if needed
-                session.requestRecordPermission { [weak self] allowed in
-                    guard let self = self else {
-                        // The instance went away during the prompt; give back
-                        // the session this start activated unless another
-                        // instance still needs it.
-                        HybridSound.releaseSharedAudioSessionIfIdle {
-                            promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
-                        }
-                        return
-                    }
-
-                    if allowed {
-                        // Continue in background
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            self.setupAndStartRecording(uri: uri, audioSets: audioSets, meteringEnabled: meteringEnabled, promise: promise)
-                        }
-                    } else {
-                        self.releaseAudioSessionAfterFailedRecorderStart {
-                            promise.reject(withError: RuntimeError.error(withMessage: "Recording permission denied. Please enable microphone access in Settings."))
-                        }
-                    }
-                }
+                try session.setCategory(.playAndRecord,
+                                        mode: sessionMode,
+                                        options: [.defaultToSpeaker, .allowBluetoothHFP])
+                try session.setActive(true)
             } catch {
                 print("🎙️ Audio session setup failed: \(error)")
-                self.releaseAudioSessionAfterFailedRecorderStart {
-                    promise.reject(withError: RuntimeError.error(withMessage: "Audio session setup failed: \(error.localizedDescription)"))
+                self.failRecorderStartOnQueue(claim, "Audio session setup failed: \(error.localizedDescription)")
+                return
+            }
+
+            print("🎙️ Audio session set up successfully")
+
+            // Request permission if needed
+            session.requestRecordPermission { [weak self] allowed in
+                guard let self = self else {
+                    // The instance went away during the prompt. Its deinit
+                    // may already have consumed the claim and released.
+                    HybridSound.sessionQueue.async {
+                        if claim.consume() {
+                            HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+                        }
+                        claim.reject("Self is nil")
+                    }
+                    return
+                }
+
+                if allowed {
+                    // Continue in background
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        self.setupAndStartRecording(uri: uri, audioSets: audioSets, meteringEnabled: meteringEnabled, claim: claim)
+                    }
+                } else {
+                    // Nothing was activated after the prompt, so a stop that
+                    // already released the session must not be followed by a
+                    // second release that could stop the host app's audio.
+                    self.failRecorderStart(claim, "Recording permission denied. Please enable microphone access in Settings.")
                 }
             }
         }
@@ -116,7 +252,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         return promise
     }
 
-    private func setupAndStartRecording(uri: String?, audioSets: AudioSet?, meteringEnabled: Bool?, promise: Promise<String>) {
+    // Each step below first checks the claim. Once stopRecorder() or dispose()
+    // has consumed it, the start already rejected, and the remaining steps
+    // neither touch the caller's file nor activate the session again.
+    private func setupAndStartRecording(uri: String?, audioSets: AudioSet?, meteringEnabled: Bool?, claim: RecorderClaim) {
+        if claim.isConsumed { return }
         do {
             print("🎙️ Setting up recording...")
 
@@ -151,237 +291,265 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             let settings = self.getAudioSettings(audioSets: audioSets)
             print("🎙️ Audio settings: \(settings)")
 
-            // Create recorder
+            // Create recorder. It stays local to this start until it records;
+            // installing it is the start's last step, on sessionQueue.
             print("🎙️ Creating AVAudioRecorder...")
-            self.audioRecorder = try AVAudioRecorder(url: fileURL, settings: settings)
+            var recorder = try AVAudioRecorder(url: fileURL, settings: settings)
             print("🎙️ AVAudioRecorder created successfully")
 
-            self.audioRecorder?.isMeteringEnabled = meteringEnabled ?? false
+            recorder.isMeteringEnabled = meteringEnabled ?? false
             print("🎙️ Metering enabled: \(meteringEnabled ?? false)")
 
+            // prepareToRecord() creates or overwrites the file, so it runs
+            // under the claim: a stop either waits for it or prevents it.
             print("🎙️ Preparing to record...")
-            let prepared = self.audioRecorder?.prepareToRecord() ?? false
+            var prepared = false
+            guard claim.runIfLive({ prepared = recorder.prepareToRecord() }) else { return }
             print("🎙️ Recorder prepared: \(prepared)")
 
             if !prepared {
                 throw NSError(domain: "AudioRecorder", code: -3, userInfo: [NSLocalizedDescriptionKey: "Failed to prepare recorder"])
             }
 
+            // Every failure after this point gives back the start's claim
+            // before rejecting.
+            let fail = { (message: String) in
+                self.failRecorderStart(claim, message)
+            }
+
             // Start recording on main queue
             DispatchQueue.main.async {
-                print("🎙️ Starting recording...")
+                _ = claim.runIfLive {
+                    print("🎙️ Starting recording...")
 
-                // Ensure audio session is active before recording
-                do {
-                    try AVAudioSession.sharedInstance().setActive(true)
-                    print("🎙️ Audio session activated")
-                } catch let error {
-                    print("🎙️ Error: Audio session activation failed: \(error)")
-                    promise.reject(withError: RuntimeError.error(withMessage: "Failed to activate audio session: \(error.localizedDescription)"))
-                    return
-                }
-
-                // Small delay to ensure session is fully active
-                DispatchQueue.main.asyncAfter(deadline: .now() + self.audioSessionActivationDelay) {
-                    // Check if audio session is still active
-                    let audioSession = AVAudioSession.sharedInstance()
-                    if !audioSession.isOtherAudioPlaying {
-                        print("🎙️ No other audio playing, proceeding with recording")
-                    } else {
-                        print("🎙️ Warning: Other audio is playing")
+                    // Ensure audio session is active before recording
+                    do {
+                        try AVAudioSession.sharedInstance().setActive(true)
+                        print("🎙️ Audio session activated")
+                    } catch let error {
+                        print("🎙️ Error: Audio session activation failed: \(error)")
+                        fail("Failed to activate audio session: \(error.localizedDescription)")
+                        return
                     }
 
-                    // Try to record with retry mechanism
-                    var recordAttempts = 0
-                    let maxAttempts = 3
-
-                    func attemptRecording() {
-                        recordAttempts += 1
-                        print("🎙️ Recording attempt \(recordAttempts)/\(maxAttempts)")
-
-                        func configureAndStartRecording() {
-                            // Check if session is still valid and not hijacked right before recording
-                            let currentCategory = audioSession.category
-                            let currentMode = audioSession.mode
-
-                            // Check if session is corrupted (empty category/mode)
-                            if currentCategory.rawValue.isEmpty || currentMode.rawValue.isEmpty {
-                                print("🎙️ ⚠️ Audio session is corrupted, attempting to recover...")
-                                // Try to recover the session
-                                do {
-                                    // Reuse existing session instance (singleton)
-                                    let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
-                                    try audioSession.setCategory(.playAndRecord, mode: sessionMode, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
-                                    try audioSession.setActive(true, options: [])
-                                    print("🎙️ ✅ Audio session recovered successfully")
-                                } catch {
-                                    print("🎙️ ❌ Failed to recover audio session: \(error)")
-                                    promise.reject(withError: RuntimeError.error(withMessage: "Failed to recover corrupted audio session: \(error.localizedDescription)"))
-                                    return
-                                }
-                            } else if currentCategory != .playAndRecord {
-                                print("🎙️ ⚠️ Session still hijacked before recording attempt: \(currentCategory)")
-                                // Force immediate session takeover
-                                do {
-                                    let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
-                                    try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-                                    try audioSession.setCategory(.playAndRecord, mode: sessionMode, options: [.defaultToSpeaker, .allowBluetoothHFP])
-                                    try audioSession.setActive(true)
-                                    print("🎙️ ✅ Forced immediate session takeover")
-                                } catch {
-                                    print("🎙️ ❌ Failed immediate session takeover: \(error)")
-                                    promise.reject(withError: RuntimeError.error(withMessage: "Failed to recover hijacked audio session: \(error.localizedDescription)"))
-                                    return
-                                }
-                            }
-
-                            // If session was changed, recreate the recorder to ensure compatibility
-                            if currentCategory != .playAndRecord || recordAttempts > 1 {
-                                print("🎙️ ⚠️ Session was changed, recreating recorder for compatibility...")
-                                do {
-                                    // Recreate the recorder with current session state
-                                    let settings = self.getAudioSettings(audioSets: audioSets)
-                                    self.audioRecorder = try AVAudioRecorder(url: fileURL, settings: settings)
-                                    self.audioRecorder?.isMeteringEnabled = meteringEnabled ?? false
-                                    let prepared = self.audioRecorder?.prepareToRecord() ?? false
-                                    print("🎙️ ✅ Recorder recreated and prepared: \(prepared)")
-                                    if !prepared {
-                                        throw NSError(domain: "AudioRecorder", code: -3, userInfo: [NSLocalizedDescriptionKey: "Failed to prepare recreated recorder"])
-                                    }
-                                } catch {
-                                    print("🎙️ ❌ Failed to recreate recorder: \(error)")
-                                    promise.reject(withError: RuntimeError.error(withMessage: "Failed to recreate recorder: \(error.localizedDescription)"))
-                                    return
-                                }
-                            }
-
-                            let started = self.audioRecorder?.record() ?? false
-                            print("🎙️ Recording started: \(started)")
-
-                            if started {
-                                self.startRecordTimer()
-                                promise.resolve(withResult: fileURL.absoluteString)
-                            } else if recordAttempts < maxAttempts {
-                                print("🎙️ Recording attempt \(recordAttempts) failed, retrying in 0.3s...")
-
-                                // Try to fully reset audio session before retry
-                                do {
-                                    try audioSession.setActive(false)
-
-                                    // Re-set the category to ensure it's correct
-                                    let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
-                                    try audioSession.setCategory(.playAndRecord,
-                                                               mode: sessionMode,
-                                                               options: [.defaultToSpeaker, .allowBluetoothHFP])
-                                    try audioSession.setActive(true)
-                                    print("🎙️ Audio session fully reset for retry")
-                                } catch {
-                                    print("🎙️ Warning: Could not reset session: \(error)")
-                                }
-
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                    attemptRecording()
-                                }
-                            } else {
-                                // All attempts failed, provide detailed error info
-                                let isRecording = self.audioRecorder?.isRecording ?? false
-                                let sessionCategory = audioSession.category
-                                let sessionMode = audioSession.mode
-                                let otherAudioPlaying = audioSession.isOtherAudioPlaying
-
-                                print("🎙️ All recording attempts failed")
-                                print("🎙️ Recorder state - isRecording: \(isRecording)")
-                                print("🎙️ Audio session - category: \(sessionCategory), mode: \(sessionMode)")
-                                print("🎙️ Audio session - other audio playing: \(otherAudioPlaying)")
-
-                                var errorMessage = "Failed to start recording after \(maxAttempts) attempts."
-                                if sessionCategory != .playAndRecord {
-                                    errorMessage += " Audio session was hijacked by another app (category: \(sessionCategory.rawValue)). Try closing other media apps."
-                                } else if otherAudioPlaying {
-                                    errorMessage += " Other audio is currently playing. Please stop other audio apps and try again."
-                                } else {
-                                    errorMessage += " Please check microphone permissions and ensure no other apps are using the microphone."
-                                }
-
-                                promise.reject(withError: RuntimeError.error(withMessage: errorMessage))
-                            }
+                    // Small delay to ensure session is fully active
+                    DispatchQueue.main.asyncAfter(deadline: .now() + self.audioSessionActivationDelay) {
+                        // Check if audio session is still active
+                        let audioSession = AVAudioSession.sharedInstance()
+                        if !audioSession.isOtherAudioPlaying {
+                            print("🎙️ No other audio playing, proceeding with recording")
+                        } else {
+                            print("🎙️ Warning: Other audio is playing")
                         }
 
-                        // Non-blocking audio session configuration
-                        func configureAudioSession(completion: @escaping () -> Void) {
-                            let currentCategory = audioSession.category
-                            let currentMode = audioSession.mode
+                        // Try to record with retry mechanism
+                        var recordAttempts = 0
+                        let maxAttempts = 3
 
-                            // Check if we need to reconfigure
-                            if currentCategory != .playAndRecord || recordAttempts > 1 {
-                                if currentCategory != .playAndRecord {
-                                    print("🎙️ ⚠️ Audio session category was changed to: \(currentCategory)")
-                                    print("🎙️ ⚠️ Audio session mode was changed to: \(currentMode)")
-                                }
-                                print("🎙️ Forcing correct category and mode for recording (attempt \(recordAttempts))...")
+                        func attemptRecording() {
+                            _ = claim.runIfLive {
+                                recordAttempts += 1
+                                print("🎙️ Recording attempt \(recordAttempts)/\(maxAttempts)")
 
-                                // Step 1: Deactivate current session
-                                do {
-                                    try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-                                } catch {
-                                    print("🎙️ Warning: Could not deactivate session: \(error)")
-                                }
+                                func configureAndStartRecording() {
+                                    _ = claim.runIfLive {
+                                        // Check if session is still valid and not hijacked right before recording
+                                        let currentCategory = audioSession.category
+                                        let currentMode = audioSession.mode
 
-                                // Step 2: Configure with mixing after delay
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                                    do {
-                                        let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
-                                        try audioSession.setCategory(.playAndRecord,
-                                                                   mode: sessionMode,
-                                                                   options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
-                                        try audioSession.setActive(true, options: [])
-                                    } catch {
-                                        print("🎙️ Warning: Could not set mixing category: \(error)")
-                                    }
-
-                                    // Step 3: Configure exclusive access after another delay
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                                        do {
-                                            let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
-                                            try audioSession.setCategory(.playAndRecord,
-                                                                       mode: sessionMode,
-                                                                       options: [.defaultToSpeaker, .allowBluetoothHFP])
-                                            try audioSession.setActive(true)
-                                            print("🎙️ Audio session corrected and exclusively activated")
-                                        } catch let error as NSError {
-                                            print("🎙️ Error setting exclusive category: \(error)")
-
-                                            // Handle OSStatus -50 error
-                                            if error.code == -50 {
-                                                print("🎙️ Attempting simple activation due to param error...")
-                                                do {
-                                                    try audioSession.setCategory(.playAndRecord)
-                                                    try audioSession.setActive(true)
-                                                } catch {
-                                                    print("🎙️ Simple activation also failed: \(error)")
-                                                }
+                                        // Check if session is corrupted (empty category/mode)
+                                        if currentCategory.rawValue.isEmpty || currentMode.rawValue.isEmpty {
+                                            print("🎙️ ⚠️ Audio session is corrupted, attempting to recover...")
+                                            // Try to recover the session
+                                            do {
+                                                // Reuse existing session instance (singleton)
+                                                let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
+                                                try audioSession.setCategory(.playAndRecord, mode: sessionMode, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+                                                try audioSession.setActive(true, options: [])
+                                                print("🎙️ ✅ Audio session recovered successfully")
+                                            } catch {
+                                                print("🎙️ ❌ Failed to recover audio session: \(error)")
+                                                fail("Failed to recover corrupted audio session: \(error.localizedDescription)")
+                                                return
+                                            }
+                                        } else if currentCategory != .playAndRecord {
+                                            print("🎙️ ⚠️ Session still hijacked before recording attempt: \(currentCategory)")
+                                            // Force immediate session takeover
+                                            do {
+                                                let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
+                                                try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+                                                try audioSession.setCategory(.playAndRecord, mode: sessionMode, options: [.defaultToSpeaker, .allowBluetoothHFP])
+                                                try audioSession.setActive(true)
+                                                print("🎙️ ✅ Forced immediate session takeover")
+                                            } catch {
+                                                print("🎙️ ❌ Failed immediate session takeover: \(error)")
+                                                fail("Failed to recover hijacked audio session: \(error.localizedDescription)")
+                                                return
                                             }
                                         }
 
-                                        // Step 4: Allow system to settle then start recording
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                            completion()
+                                        // If session was changed, recreate the recorder to ensure compatibility
+                                        if currentCategory != .playAndRecord || recordAttempts > 1 {
+                                            print("🎙️ ⚠️ Session was changed, recreating recorder for compatibility...")
+                                            do {
+                                                // Recreate the recorder with current session state
+                                                let settings = self.getAudioSettings(audioSets: audioSets)
+                                                recorder = try AVAudioRecorder(url: fileURL, settings: settings)
+                                                recorder.isMeteringEnabled = meteringEnabled ?? false
+                                                var prepared = false
+                                                let current = recorder
+                                                guard claim.runIfLive({ prepared = current.prepareToRecord() }) else { return }
+                                                print("🎙️ ✅ Recorder recreated and prepared: \(prepared)")
+                                                if !prepared {
+                                                    throw NSError(domain: "AudioRecorder", code: -3, userInfo: [NSLocalizedDescriptionKey: "Failed to prepare recreated recorder"])
+                                                }
+                                            } catch {
+                                                print("🎙️ ❌ Failed to recreate recorder: \(error)")
+                                                fail("Failed to recreate recorder: \(error.localizedDescription)")
+                                                return
+                                            }
+                                        }
+
+                                        // Under the claim too: a stop that comes after
+                                        // record() stops this recorder before it resolves.
+                                        var started = false
+                                        let current = recorder
+                                        guard claim.runIfLive({
+                                            started = current.record()
+                                            if started { claim.recordStarted(current) }
+                                        }) else { return }
+                                        print("🎙️ Recording started: \(started)")
+
+                                        if started {
+                                            self.installStartedRecorder(recorder, claim: claim, fileURL: fileURL)
+                                        } else if recordAttempts < maxAttempts {
+                                            print("🎙️ Recording attempt \(recordAttempts) failed, retrying in 0.3s...")
+
+                                            // Try to fully reset audio session before retry
+                                            do {
+                                                try audioSession.setActive(false)
+
+                                                // Re-set the category to ensure it's correct
+                                                let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
+                                                try audioSession.setCategory(.playAndRecord,
+                                                                           mode: sessionMode,
+                                                                           options: [.defaultToSpeaker, .allowBluetoothHFP])
+                                                try audioSession.setActive(true)
+                                                print("🎙️ Audio session fully reset for retry")
+                                            } catch {
+                                                print("🎙️ Warning: Could not reset session: \(error)")
+                                            }
+
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                                attemptRecording()
+                                            }
+                                        } else {
+                                            // All attempts failed, provide detailed error info
+                                            let isRecording = recorder.isRecording
+                                            let sessionCategory = audioSession.category
+                                            let sessionMode = audioSession.mode
+                                            let otherAudioPlaying = audioSession.isOtherAudioPlaying
+
+                                            print("🎙️ All recording attempts failed")
+                                            print("🎙️ Recorder state - isRecording: \(isRecording)")
+                                            print("🎙️ Audio session - category: \(sessionCategory), mode: \(sessionMode)")
+                                            print("🎙️ Audio session - other audio playing: \(otherAudioPlaying)")
+
+                                            var errorMessage = "Failed to start recording after \(maxAttempts) attempts."
+                                            if sessionCategory != .playAndRecord {
+                                                errorMessage += " Audio session was hijacked by another app (category: \(sessionCategory.rawValue)). Try closing other media apps."
+                                            } else if otherAudioPlaying {
+                                                errorMessage += " Other audio is currently playing. Please stop other audio apps and try again."
+                                            } else {
+                                                errorMessage += " Please check microphone permissions and ensure no other apps are using the microphone."
+                                            }
+
+                                            fail(errorMessage)
                                         }
                                     }
                                 }
-                            } else {
-                                // No reconfiguration needed, proceed immediately
-                                completion()
+
+                                // Non-blocking audio session configuration
+                                func configureAudioSession(completion: @escaping () -> Void) {
+                                    let currentCategory = audioSession.category
+                                    let currentMode = audioSession.mode
+
+                                    // Check if we need to reconfigure
+                                    if currentCategory != .playAndRecord || recordAttempts > 1 {
+                                        if currentCategory != .playAndRecord {
+                                            print("🎙️ ⚠️ Audio session category was changed to: \(currentCategory)")
+                                            print("🎙️ ⚠️ Audio session mode was changed to: \(currentMode)")
+                                        }
+                                        print("🎙️ Forcing correct category and mode for recording (attempt \(recordAttempts))...")
+
+                                        // Step 1: Deactivate current session
+                                        do {
+                                            try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+                                        } catch {
+                                            print("🎙️ Warning: Could not deactivate session: \(error)")
+                                        }
+
+                                        // Step 2: Configure with mixing after delay
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                            _ = claim.runIfLive {
+                                                do {
+                                                    let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
+                                                    try audioSession.setCategory(.playAndRecord,
+                                                                               mode: sessionMode,
+                                                                               options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+                                                    try audioSession.setActive(true, options: [])
+                                                } catch {
+                                                    print("🎙️ Warning: Could not set mixing category: \(error)")
+                                                }
+
+                                                // Step 3: Configure exclusive access after another delay
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                                    _ = claim.runIfLive {
+                                                        do {
+                                                            let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
+                                                            try audioSession.setCategory(.playAndRecord,
+                                                                                       mode: sessionMode,
+                                                                                       options: [.defaultToSpeaker, .allowBluetoothHFP])
+                                                            try audioSession.setActive(true)
+                                                            print("🎙️ Audio session corrected and exclusively activated")
+                                                        } catch let error as NSError {
+                                                            print("🎙️ Error setting exclusive category: \(error)")
+
+                                                            // Handle OSStatus -50 error
+                                                            if error.code == -50 {
+                                                                print("🎙️ Attempting simple activation due to param error...")
+                                                                do {
+                                                                    try audioSession.setCategory(.playAndRecord)
+                                                                    try audioSession.setActive(true)
+                                                                } catch {
+                                                                    print("🎙️ Simple activation also failed: \(error)")
+                                                                }
+                                                            }
+                                                        }
+
+                                                        // Step 4: Allow system to settle then start recording
+                                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                                            completion()
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        // No reconfiguration needed, proceed immediately
+                                        completion()
+                                    }
+                                }
+
+                                // Start the configuration and recording sequence
+                                configureAudioSession {
+                                    configureAndStartRecording()
+                                }
                             }
                         }
 
-                        // Start the configuration and recording sequence
-                        configureAudioSession {
-                            configureAndStartRecording()
-                        }
+                        attemptRecording()
                     }
-
-                    attemptRecording()
                 }
             }
 
@@ -393,24 +561,69 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 print("🎙️ Error code: \(nsError.code)")
                 print("🎙️ Error userInfo: \(nsError.userInfo)")
             }
-            // Setup failed before recording started; drop a recorder that
-            // could not prepare and give back this start's session claim.
-            self.audioRecorder = nil
-            self.releaseAudioSessionAfterFailedRecorderStart {
-                promise.reject(withError: RuntimeError.error(withMessage: "Recording setup failed: \(error.localizedDescription)"))
-            }
+            // Setup failed before recording started; give back this start's
+            // session claim.
+            self.failRecorderStart(claim, "Recording setup failed: \(error.localizedDescription)")
         }
+    }
+
+    // The start's last step. If stopRecorder() or disposal consumed the claim
+    // while the start was in flight, the start was cancelled: record() has
+    // just activated the session again, so the recorder stops and the session
+    // is released unless another owner remains.
+    private func installStartedRecorder(_ recorder: AVAudioRecorder, claim: RecorderClaim, fileURL: URL) {
+        HybridSound.sessionQueue.async {
+            guard self.recorderClaim === claim, !claim.isConsumed else {
+                print("🎙️ Recorder start was stopped before recording began")
+                recorder.stop()
+                // A stop or disposal that consumed the claim already stopped
+                // this recorder and released. Release here only when this
+                // cleanup consumes a claim a newer start replaced.
+                if claim.cancel() {
+                    HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+                }
+                return
+            }
+            if let previous = self.audioRecorder, previous !== recorder {
+                previous.stop()
+            }
+            self.audioRecorder = recorder
+            self.startRecordTimer(for: recorder)
+            claim.resolve(fileURL.absoluteString)
+        }
+    }
+
+    // A recorder start that fails gives the session back only when it still
+    // owns the claim. Every session step runs under the claim, so a stop or
+    // disposal that consumed it ran after that step and already released for
+    // it; releasing again could stop audio the host app started since.
+    private func failRecorderStart(_ claim: RecorderClaim, _ message: String) {
+        HybridSound.sessionQueue.async {
+            self.failRecorderStartOnQueue(claim, message)
+        }
+    }
+
+    private func failRecorderStartOnQueue(_ claim: RecorderClaim, _ message: String) {
+        if self.recorderClaim === claim {
+            self.recorderClaim = nil
+        }
+        if claim.consume() {
+            HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+        }
+        claim.reject(message)
     }
 
     public func pauseRecorder() throws -> Promise<String> {
         let promise = Promise<String>()
 
-        if let recorder = self.audioRecorder, recorder.isRecording {
-            recorder.pause()
-            self.stopRecordTimer()
-            promise.resolve(withResult: "Recorder paused")
-        } else {
-            promise.reject(withError: RuntimeError.error(withMessage: "Recorder is not recording"))
+        HybridSound.sessionQueue.async {
+            if let recorder = self.audioRecorder, recorder.isRecording {
+                recorder.pause()
+                self.stopRecordTimer()
+                promise.resolve(withResult: "Recorder paused")
+            } else {
+                promise.reject(withError: RuntimeError.error(withMessage: "Recorder is not recording"))
+            }
         }
 
         return promise
@@ -419,14 +632,14 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     public func resumeRecorder() throws -> Promise<String> {
         let promise = Promise<String>()
 
-        if let recorder = self.audioRecorder, !recorder.isRecording {
-            recorder.record()
-            DispatchQueue.main.async {
-                self.startRecordTimer()
+        HybridSound.sessionQueue.async {
+            if let recorder = self.audioRecorder, !recorder.isRecording {
+                recorder.record()
+                self.startRecordTimer(for: recorder)
+                promise.resolve(withResult: "Recorder resumed")
+            } else {
+                promise.reject(withError: RuntimeError.error(withMessage: "Recorder is already recording"))
             }
-            promise.resolve(withResult: "Recorder resumed")
-        } else {
-            promise.reject(withError: RuntimeError.error(withMessage: "Recorder is already recording"))
         }
 
         return promise
@@ -436,50 +649,48 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         let promise = Promise<String>()
 
         // Return immediately and process in background
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        HybridSound.sessionQueue.async { [weak self] in
             guard let self = self else {
                 promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
                 return
             }
 
-            if let recorder = self.audioRecorder {
-                let url = recorder.url.absoluteString
-                self.lastRecordingURI = url
+            let claim = self.recorderClaim
+            self.recorderClaim = nil
 
-                // Stop recorder on main queue
-                DispatchQueue.main.async {
-                    recorder.stop()
-                    self.stopRecordTimer()
-
-                    // Continue cleanup in background
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        self.audioRecorder = nil
-
-                        // Deactivate audio session and let interrupted
-                        // apps (music, podcasts) resume playback
-                        self.recordingSession = nil
-                        self.releaseAudioSessionIfIdle {
-                            promise.resolve(withResult: url)
-                        }
-                    }
+            guard let recorder = self.audioRecorder else {
+                if claim?.cancel() == true {
+                    // A start is still in flight (in its permission prompt or
+                    // preparing). Cancelling it rejects it now, and there is
+                    // no recording to return, now or on a repeated stop.
+                    HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+                    promise.resolve(withResult: "recorder already stopped")
+                    return
                 }
-            } else {
-                // Startup can fail after activating the audio session but
-                // before an AVAudioRecorder exists (including denied access).
-                // stopRecorder is idempotent: a second call after the recorder
-                // was already stopped resolves with the same URI as the first
-                // one, so a double-tapped stop button cannot hand the caller a
+                // stopRecorder is idempotent: a call after the recorder was
+                // already stopped resolves with the same URI as the first one,
+                // so a double-tapped stop button cannot hand the caller a
                 // sentinel string where it expects a file path (#789, #693).
-                let result = self.lastRecordingURI ?? "recorder already stopped"
-                if self.recordingSession != nil {
-                    self.recordingSession = nil
-                    self.releaseAudioSessionIfIdle {
-                        promise.resolve(withResult: result)
-                    }
-                } else {
-                    promise.resolve(withResult: result)
-                }
+                // Calls made together run one after another here, so the
+                // later ones resolve after the first one's release.
+                promise.resolve(withResult: self.lastRecordingURI ?? "recorder already stopped")
+                return
             }
+
+            let url = recorder.url.absoluteString
+            self.lastRecordingURI = url
+            recorder.stop()
+            self.audioRecorder = nil
+            self.stopRecordTimer()
+            // The claim is this recording's, whose start already resolved,
+            // or a newer start begun while it recorded; cancel() rejects
+            // that start so its promise does not hang.
+            _ = claim?.cancel()
+
+            // Deactivate audio session and let interrupted apps (music,
+            // podcasts) resume playback
+            HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+            promise.resolve(withResult: url)
         }
 
         return promise
@@ -491,187 +702,225 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         let promise = Promise<String>()
 
         // Return immediately and process in background
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        HybridSound.sessionQueue.async { [weak self] in
             guard let self = self else {
                 promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
                 return
             }
 
-            // Counted from before setActive(true) until play() runs or the
-            // start fails, so a release elsewhere keeps the session this start
-            // is activating. Ended exactly once, before any release here.
-            HybridSound.adjustPendingPlayerStarts(by: 1)
-            var pendingStartEnded = false
-            func endPendingStart() {
-                if pendingStartEnded { return }
-                pendingStartEnded = true
-                HybridSound.adjustPendingPlayerStarts(by: -1)
-            }
+            // A new start replaces whatever this instance was playing or still
+            // starting, as on Android. Its hold on the session keeps the
+            // session active across that replacement.
+            self.playbackRun += 1
+            self.cancelPendingPlayerStart()
+            self.discardPlayer()
+            HybridSound.pendingPlayerStarts += 1
+            let start = PlayerStart(run: self.playbackRun, promise: promise)
+            self.pendingPlayerStart = start
+
+            print("🎵 Starting player for URI: \(uri ?? "nil")")
 
             do {
-                print("🎵 Starting player for URI: \(uri ?? "nil")")
-
-                // Setup audio session on the session queue, ordered with
-                // every release.
                 print("🎵 Setting up audio session for playback...")
-                try HybridSound.onSessionQueue {
-                    let audioSession = AVAudioSession.sharedInstance()
-                    try audioSession.setCategory(.playback, mode: .default)
-                    try audioSession.setActive(true)
-                }
+                let audioSession = AVAudioSession.sharedInstance()
+                try audioSession.setCategory(.playback, mode: .default)
+                try audioSession.setActive(true)
                 print("🎵 Audio session setup complete")
-
-                if let uri = uri, !uri.isEmpty {
-                    print("🎵 URI provided: \(uri)")
-
-                    if uri.hasPrefix("http") {
-                        print("🎵 Detected remote URL, using engine player")
-                        // Handle remote URL
-                        // End the claim before settling, so a stopPlayer() that
-                        // follows the resolve can release the session.
-                        if let failure = self.setupEnginePlayer(url: uri, httpHeaders: httpHeaders) {
-                            endPendingStart()
-                            self.releaseThenReject(promise, failure)
-                        } else {
-                            endPendingStart()
-                            // A completion that ran while the claim was held
-                            // skipped its release; check again now. The check
-                            // keeps the session while this player plays.
-                            self.releaseAudioSessionIfIdle()
-                            promise.resolve(withResult: uri)
-                        }
-                    } else {
-                        print("🎵 Detected local file")
-                        // Handle local file - check if file exists
-                        let url: URL
-                        if uri.hasPrefix("file://") {
-                            print("🎵 URI has file:// prefix")
-                            // Handle file:// URLs
-                            url = URL(string: uri)!
-                            print("🎵 Created URL from string: \(url)")
-                        } else {
-                            print("🎵 URI is plain path")
-                            // Handle plain file paths
-                            url = URL(fileURLWithPath: uri)
-                            print("🎵 Created URL from file path: \(url)")
-                        }
-
-                        print("🎵 Final URL path: \(url.path)")
-                        print("🎵 Checking if file exists at path: \(url.path)")
-
-                        // Check if file exists
-                        if !FileManager.default.fileExists(atPath: url.path) {
-                            print("🎵 ❌ File does not exist at path: \(url.path)")
-
-                            // Let's also check the original path
-                            if uri.hasPrefix("file://") {
-                                let originalPath = String(uri.dropFirst(7)) // Remove "file://"
-                                print("🎵 Checking original path without file:// prefix: \(originalPath)")
-                                if FileManager.default.fileExists(atPath: originalPath) {
-                                    print("🎵 ✅ File exists at original path: \(originalPath)")
-                                } else {
-                                    print("🎵 ❌ File also does not exist at original path: \(originalPath)")
-                                }
-                            }
-
-                            endPendingStart()
-                            self.releaseThenReject(promise, "Audio file does not exist at path: \(uri)")
-                            return
-                        }
-
-                        print("🎵 ✅ File exists, creating AVAudioPlayer...")
-
-                        self.audioPlayer = try AVAudioPlayer(contentsOf: url)
-                        // Cleared only once a replacement player exists, so a
-                        // failed start keeps a paused player's session.
-                        self.isPausedByUser = false
-                        self.ensurePlayerDelegate()
-                        self.audioPlayer?.delegate = self.playerDelegateProxy
-
-                        guard let player = self.audioPlayer else {
-                            endPendingStart()
-                            self.releaseThenReject(promise, "Failed to create audio player")
-                            return
-                        }
-
-                        player.volume = 1.0
-                        player.enableRate = true
-                        player.rate = Float(self.playbackRate)
-                        player.prepareToPlay()
-
-                        // play() runs on the session queue, ordered with every
-                        // release, so no idle check can pass in between.
-                        let playResult = HybridSound.onSessionQueue { () -> Bool in
-                            // Reset before play() so a very short track's end
-                            // event is never mistaken for the previous one's.
-                            self.didEmitPlaybackEnd = false
-                            let started = player.play()
-                            if started {
-                                self.playerOwnsSession = true
-                            }
-                            return started
-                        }
-                        endPendingStart()
-
-                        if playResult {
-                            // A finish callback that ran while the claim was
-                            // held skipped its release; check again now.
-                            self.releaseAudioSessionIfIdle()
-                            self.startPlayTimer()
-                            promise.resolve(withResult: uri)
-                        } else {
-                            self.releaseThenReject(promise, "Failed to start playback")
-                        }
-                    }
-                } else {
-                    print("🎵 ❌ No URI provided")
-                    endPendingStart()
-                    self.releaseThenReject(promise, "URI is required for playback")
-                }
             } catch {
                 print("🎵 ❌ Playback error: \(error)")
-                // The session is activated before the URI is validated or a
-                // player exists, so every failed start gives it back.
-                endPendingStart()
-                self.releaseThenReject(promise, "Playback error: \(error.localizedDescription)")
+                self.failPlayerStart(start, "Playback error: \(error.localizedDescription)")
+                return
+            }
+
+            // Loading the file or URL can take long; it runs off sessionQueue
+            // so other instances' transitions are not held up.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let player: AVAudioPlayer
+                do {
+                    player = try self.makePlayer(uri: uri)
+                } catch let error as PlayerSetupError {
+                    HybridSound.sessionQueue.async {
+                        self.failPlayerStart(start, error.message)
+                    }
+                    return
+                } catch {
+                    print("🎵 ❌ Playback error: \(error)")
+                    HybridSound.sessionQueue.async {
+                        self.failPlayerStart(start, "Playback error: \(error.localizedDescription)")
+                    }
+                    return
+                }
+
+                HybridSound.sessionQueue.async {
+                    self.finishPlayerStart(start, player: player, uri: uri ?? "")
+                }
             }
         }
 
         return promise
     }
 
-    public func stopPlayer() throws -> Promise<String> {
-        let promise = Promise<String>()
+    private struct PlayerSetupError: Error {
+        let message: String
+    }
 
-        // Release only if this player still owned the session. A player whose
-        // natural end was handled already released it, and releasing again
-        // could cut off audio the host app has started since. A stop between
-        // the end of playback and the finish callback still releases.
-        let playerOwnedSession = HybridSound.onSessionQueue { () -> Bool in
-            let owned = self.playerOwnsSession
-            self.playerOwnsSession = false
-            return owned
+    // Creates a prepared player for a local file or a remote URL. Runs off
+    // sessionQueue and touches no instance state.
+    private func makePlayer(uri: String?) throws -> AVAudioPlayer {
+        guard let uri = uri, !uri.isEmpty else {
+            print("🎵 ❌ No URI provided")
+            throw PlayerSetupError(message: "URI is required for playback")
         }
-        self.isPausedByUser = false
+        print("🎵 URI provided: \(uri)")
 
+        let player: AVAudioPlayer
+        if uri.hasPrefix("http") {
+            print("🎵 Detected remote URL")
+            // TODO: Implement HTTP streaming with AVAudioEngine
+            // For now, use basic implementation
+            guard let audioURL = URL(string: uri) else {
+                throw PlayerSetupError(message: "Invalid URL")
+            }
+            do {
+                let data = try Data(contentsOf: audioURL)
+                player = try AVAudioPlayer(data: data)
+            } catch {
+                throw PlayerSetupError(message: error.localizedDescription)
+            }
+        } else {
+            print("🎵 Detected local file")
+            // Handle local file - check if file exists
+            let url: URL
+            if uri.hasPrefix("file://") {
+                print("🎵 URI has file:// prefix")
+                // Handle file:// URLs
+                url = URL(string: uri)!
+                print("🎵 Created URL from string: \(url)")
+            } else {
+                print("🎵 URI is plain path")
+                // Handle plain file paths
+                url = URL(fileURLWithPath: uri)
+                print("🎵 Created URL from file path: \(url)")
+            }
+
+            print("🎵 Final URL path: \(url.path)")
+            print("🎵 Checking if file exists at path: \(url.path)")
+
+            // Check if file exists
+            if !FileManager.default.fileExists(atPath: url.path) {
+                print("🎵 ❌ File does not exist at path: \(url.path)")
+
+                // Let's also check the original path
+                if uri.hasPrefix("file://") {
+                    let originalPath = String(uri.dropFirst(7)) // Remove "file://"
+                    print("🎵 Checking original path without file:// prefix: \(originalPath)")
+                    if FileManager.default.fileExists(atPath: originalPath) {
+                        print("🎵 ✅ File exists at original path: \(originalPath)")
+                    } else {
+                        print("🎵 ❌ File also does not exist at original path: \(originalPath)")
+                    }
+                }
+
+                throw PlayerSetupError(message: "Audio file does not exist at path: \(uri)")
+            }
+
+            print("🎵 ✅ File exists, creating AVAudioPlayer...")
+            player = try AVAudioPlayer(contentsOf: url)
+            player.volume = 1.0
+        }
+
+        // Not prepared here: preparing can activate the session, and this
+        // start may already be superseded. play() prepares it once
+        // finishPlayerStart() confirms the start is still current.
+        player.enableRate = true
+        return player
+    }
+
+    // Installs and plays the start's player in one step on sessionQueue:
+    // ending the start's hold, play(), and the player's own claim happen
+    // together, so no release or finish callback can run between them.
+    private func finishPlayerStart(_ start: PlayerStart, player: AVAudioPlayer, uri: String) {
+        guard self.pendingPlayerStart === start, start.finish() else {
+            // A newer startPlayer() or stopPlayer() superseded this start and
+            // already settled its promise and released for it.
+            player.stop()
+            return
+        }
+        self.pendingPlayerStart = nil
+
+        self.ensurePlayerDelegate()
+        player.delegate = self.playerDelegateProxy
+        player.rate = Float(self.playbackRate)
+        self.audioPlayer = player
+        self.isPausedByUser = false
+        self.settledFinishCallbacks = 0
+
+        guard player.play() else {
+            self.audioPlayer = nil
+            HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+            start.promise.reject(withError: RuntimeError.error(withMessage: "Failed to start playback"))
+            return
+        }
+        self.playerOwnsSession = true
+        self.startPlayTimer(for: player, run: start.run)
+        start.promise.resolve(withResult: uri)
+    }
+
+    // The session was activated before the URI was validated or a player
+    // existed, so every failed start gives it back.
+    private func failPlayerStart(_ start: PlayerStart, _ message: String) {
+        guard self.pendingPlayerStart === start, start.finish() else { return }
+        self.pendingPlayerStart = nil
+        HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+        start.promise.reject(withError: RuntimeError.error(withMessage: message))
+    }
+
+    // Rejects a start that is still loading. The caller releases the session
+    // or keeps it for its own start.
+    @discardableResult
+    private func cancelPendingPlayerStart(_ reason: String = "Player start was superseded") -> Bool {
+        guard let start = self.pendingPlayerStart else { return false }
+        self.pendingPlayerStart = nil
+        guard start.finish() else { return false }
+        start.promise.reject(withError: RuntimeError.error(withMessage: reason))
+        return true
+    }
+
+    // Stops and drops this instance's player and its claim. Returns whether it
+    // owned the session; the caller decides whether to release.
+    @discardableResult
+    private func discardPlayer() -> Bool {
+        let owned = self.playerOwnsSession
+        self.playerOwnsSession = false
+        self.isPausedByUser = false
+        self.settledFinishCallbacks = 0
         if let player = self.audioPlayer {
             player.stop()
             self.audioPlayer = nil
         }
-
-        if let engine = self.audioEngine {
-            engine.stop()
-            self.audioEngine = nil
-            self.audioPlayerNode = nil
-            self.audioFile = nil
-        }
-
         self.stopPlayTimer()
-        if playerOwnedSession {
-            self.releaseAudioSessionIfIdle {
-                promise.resolve(withResult: "Player stopped")
+        return owned
+    }
+
+    public func stopPlayer() throws -> Promise<String> {
+        let promise = Promise<String>()
+
+        HybridSound.sessionQueue.async { [weak self] in
+            guard let self = self else {
+                promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
+                return
             }
-        } else {
+
+            self.playbackRun += 1
+            // Release only if this instance held the session: a playing or
+            // paused player, or a start still loading. A player whose natural
+            // end was handled already released it, and releasing again could
+            // cut off audio the host app has started since.
+            let cancelledStart = self.cancelPendingPlayerStart()
+            let owned = self.discardPlayer()
+            if owned || cancelledStart {
+                HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+            }
             promise.resolve(withResult: "Player stopped")
         }
 
@@ -681,20 +930,35 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     public func pausePlayer() throws -> Promise<String> {
         let promise = Promise<String>()
 
-        if let player = self.audioPlayer {
-            // Set before pause() so a timer tick that observes isPlaying == false
-            // never mistakes this pause for the end of playback.
-            self.isPausedByUser = true
-            player.pause()
-            self.stopPlayTimer()
-            promise.resolve(withResult: "Player paused")
-        } else if let node = self.audioPlayerNode {
-            self.isPausedByUser = true
-            node.pause()
-            self.stopPlayTimer()
-            promise.resolve(withResult: "Player paused")
-        } else {
-            promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+        HybridSound.sessionQueue.async {
+            self.settleObservedFinish()
+            if let player = self.audioPlayer {
+                // Only a playing player is paused. A track that has already
+                // ended is not marked paused, so its finish callback still
+                // releases the session and reports the end. The position is
+                // read before the check: a finish after the check rewinds it,
+                // which the comparison below catches.
+                let positionBefore = player.currentTime
+                if player.isPlaying {
+                    // Set before pause() so a timer tick that observes
+                    // isPlaying == false never mistakes this pause for the end
+                    // of playback.
+                    self.isPausedByUser = true
+                    player.pause()
+                    self.stopPlayTimer()
+                    // The track can end between the isPlaying check and
+                    // pause(). A finished player rewinds, so a position that
+                    // went backwards means it finished rather than paused:
+                    // settle that finish now instead of masking it.
+                    if player.currentTime < positionBefore {
+                        self.isPausedByUser = false
+                        self.settleFinish(player)
+                    }
+                }
+                promise.resolve(withResult: "Player paused")
+            } else {
+                promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+            }
         }
 
         return promise
@@ -703,37 +967,35 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     public func resumePlayer() throws -> Promise<String> {
         let promise = Promise<String>()
 
-        if let player = self.audioPlayer {
+        HybridSound.sessionQueue.async {
+            guard let player = self.audioPlayer else {
+                promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+                return
+            }
+            // A playing player has nothing to resume and keeps its run, so a
+            // finish that follows belongs to that run. Read once, first: a
+            // player that is not playing cannot start or finish before play()
+            // below, so an ended run is settled deterministically.
+            if player.isPlaying {
+                promise.resolve(withResult: "Player resumed")
+                return
+            }
+            self.settleObservedFinish()
             player.enableRate = true
             player.rate = Float(self.playbackRate)
             // A paused player keeps its pause flag and session ownership when
             // play() does not start playback.
-            let resumed = HybridSound.onSessionQueue { () -> Bool in
-                guard player.play() else { return false }
-                self.playerOwnsSession = true
-                return true
-            }
-            guard resumed else {
+            guard player.play() else {
                 promise.reject(withError: RuntimeError.error(withMessage: "Failed to resume playback"))
-                return promise
+                return
             }
+            self.playerOwnsSession = true
             self.isPausedByUser = false
-            DispatchQueue.main.async {
-                self.startPlayTimer()
-            }
+            // A new run, so the resumed playback reports its own end, and a
+            // finish callback from before the resume is recognised as stale.
+            self.playbackRun += 1
+            self.startPlayTimer(for: player, run: self.playbackRun)
             promise.resolve(withResult: "Player resumed")
-        } else if let node = self.audioPlayerNode {
-            HybridSound.onSessionQueue {
-                node.play()
-                self.playerOwnsSession = true
-            }
-            self.isPausedByUser = false
-            DispatchQueue.main.async {
-                self.startPlayTimer()
-            }
-            promise.resolve(withResult: "Player resumed")
-        } else {
-            promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
         }
 
         return promise
@@ -742,11 +1004,27 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     public func seekToPlayer(time: Double) throws -> Promise<String> {
         let promise = Promise<String>()
 
-        if let player = self.audioPlayer {
-            player.currentTime = time / 1000.0 // Convert ms to seconds
-            promise.resolve(withResult: "Seek completed to \(time)ms")
-        } else {
-            promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+        HybridSound.sessionQueue.async {
+            if let player = self.audioPlayer {
+                // The seek moves the player off the start, which would hide a
+                // finish from a later resume, so any finish is settled here.
+                // isPlaying is read once, first. A player that is not playing
+                // cannot start or finish before the seek, so an ended run is
+                // settled deterministically. A seek never stops a playing
+                // player, so one that was playing and is not after the seek
+                // finished in between.
+                let wasPlaying = player.isPlaying
+                if !wasPlaying {
+                    self.settleObservedFinish()
+                }
+                player.currentTime = time / 1000.0 // Convert ms to seconds
+                if wasPlaying && !player.isPlaying {
+                    self.settleFinish(player)
+                }
+                promise.resolve(withResult: "Seek completed to \(time)ms")
+            } else {
+                promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+            }
         }
 
         return promise
@@ -755,14 +1033,13 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     public func setVolume(volume: Double) throws -> Promise<String> {
         let promise = Promise<String>()
 
-        if let player = self.audioPlayer {
-            player.volume = Float(volume)
-            promise.resolve(withResult: "Volume set to \(volume)")
-        } else if let engine = self.audioEngine {
-            engine.mainMixerNode.outputVolume = Float(volume)
-            promise.resolve(withResult: "Volume set to \(volume)")
-        } else {
-            promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+        HybridSound.sessionQueue.async {
+            if let player = self.audioPlayer {
+                player.volume = Float(volume)
+                promise.resolve(withResult: "Volume set to \(volume)")
+            } else {
+                promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+            }
         }
 
         return promise
@@ -771,18 +1048,18 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     public func setPlaybackSpeed(playbackSpeed: Double) throws -> Promise<String> {
         let promise = Promise<String>()
 
-        // Persist desired rate for future players/resume
-        self.playbackRate = playbackSpeed
+        HybridSound.sessionQueue.async {
+            // Persist desired rate for future players/resume
+            self.playbackRate = playbackSpeed
 
-        if let player = self.audioPlayer {
-            DispatchQueue.main.async {
+            if let player = self.audioPlayer {
                 player.enableRate = true
                 player.rate = Float(playbackSpeed)
+                promise.resolve(withResult: "Playback speed set to \(playbackSpeed)")
+            } else {
+                // No active player; apply on next start/resume
+                promise.resolve(withResult: "Playback speed stored (no active player)")
             }
-            promise.resolve(withResult: "Playback speed set to \(playbackSpeed)")
-        } else {
-            // No active player; apply on next start/resume
-            promise.resolve(withResult: "Playback speed stored (no active player)")
         }
 
         return promise
@@ -791,35 +1068,41 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // MARK: - Subscription
 
     public func setSubscriptionDuration(sec: Double) throws {
-        self.subscriptionDuration = sec
+        HybridSound.sessionQueue.async {
+            self.subscriptionDuration = sec
+        }
     }
 
     // MARK: - Listeners
 
+    // Set on sessionQueue, so a listener added before a start call is in
+    // place when that start runs.
     public func addRecordBackListener(callback: @escaping (RecordBackType) -> Void) throws {
-        self.recordBackListener = callback
+        HybridSound.sessionQueue.async { self.recordBackListener = callback }
     }
 
     public func removeRecordBackListener() throws {
-        self.recordBackListener = nil
+        HybridSound.sessionQueue.async { self.recordBackListener = nil }
     }
 
     public func addPlayBackListener(callback: @escaping (PlayBackType) -> Void) throws {
-        self.playBackListener = callback
+        HybridSound.sessionQueue.async { self.playBackListener = callback }
     }
 
     public func removePlayBackListener() throws {
         print("🎵 Removing playback listener and stopping timer")
-        self.playBackListener = nil
-        self.stopPlayTimer()
+        HybridSound.sessionQueue.async {
+            self.playBackListener = nil
+            self.stopPlayTimer()
+        }
     }
 
     public func addPlaybackEndListener(callback: @escaping (PlaybackEndType) -> Void) throws {
-        self.playbackEndListener = callback
+        HybridSound.sessionQueue.async { self.playbackEndListener = callback }
     }
 
     public func removePlaybackEndListener() throws {
-        self.playbackEndListener = nil
+        HybridSound.sessionQueue.async { self.playbackEndListener = nil }
     }
 
     // MARK: - Utility Methods
@@ -1006,305 +1289,179 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
     }
 
-    // Returns nil once playback has started, or the error message. The caller
-    // settles the promise after ending its pending start, and releases the
-    // session on failure.
-    private func setupEnginePlayer(url: String, httpHeaders: Dictionary<String, String>?) -> String? {
-        // TODO: Implement HTTP streaming with AVAudioEngine
-        // For now, use basic implementation
-        guard let audioURL = URL(string: url) else {
-            return "Invalid URL"
-        }
-
-        do {
-            let data = try Data(contentsOf: audioURL)
-            self.audioPlayer = try AVAudioPlayer(data: data)
-            self.isPausedByUser = false
-            self.ensurePlayerDelegate()
-            self.audioPlayer?.delegate = self.playerDelegateProxy
-            if let player = self.audioPlayer {
-                player.enableRate = true
-                player.rate = Float(self.playbackRate)
-                player.prepareToPlay()
-                // play() runs on the session queue, like the local path, so it
-                // is ordered with the idle check and deactivation.
-                HybridSound.onSessionQueue {
-                    self.didEmitPlaybackEnd = false
-                    if player.play() {
-                        self.playerOwnsSession = true
-                    }
-                }
-            }
-
-            self.startPlayTimer()
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
 
     // MARK: - Timer Management
+    //
+    // Timers live on the main run loop, but each tick hands off to
+    // sessionQueue, where it reads the player or recorder state in order with
+    // every transition.
 
-    private func startRecordTimer() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+    // Called on sessionQueue.
+    private func startRecordTimer(for recorder: AVAudioRecorder) {
+        let interval = self.subscriptionDuration
+        DispatchQueue.main.async { [weak self, weak recorder] in
+            guard let self = self, let recorder = recorder else { return }
 
-            print("🎙️ Starting record timer with interval: \(self.subscriptionDuration)")
-            print("🎙️ Current thread: \(Thread.current)")
-            print("🎙️ Is main thread: \(Thread.isMainThread)")
-
-            self.recordTimer = Timer.scheduledTimer(withTimeInterval: self.subscriptionDuration, repeats: true) { [weak self] _ in
-                guard let self = self else {
-                    print("🎙️ Timer callback: self is nil")
-                    return
-                }
-                guard let recorder = self.audioRecorder else {
-                    print("🎙️ Timer callback: audioRecorder is nil")
-                    return
-                }
-
-                print("🎙️ Timer callback: recorder exists, isRecording=\(recorder.isRecording)")
-
-                if !recorder.isRecording {
-                    print("🎙️ Timer callback: recorder is not recording anymore, stopping timer")
-                    self.stopRecordTimer()
-                    return
-                }
-
-                recorder.updateMeters()
-
-                let currentTime = recorder.currentTime * 1000 // Convert to ms
-                let currentMetering = recorder.averagePower(forChannel: 0)
-
-                print("🎙️ Timer callback: currentTime=\(currentTime)ms, metering=\(currentMetering)")
-
-                let recordBack = RecordBackType(
-                    isRecording: recorder.isRecording,
-                    currentPosition: currentTime,
-                    currentMetering: Double(currentMetering),
-                    recordSecs: currentTime
-                )
-
-                // Avoid interpolating RecordBackType directly to prevent Swift IRGen issues on Swift 6
-                print("🎙️ Timer callback: calling recordBackListener (time=\(currentTime)ms, metering=\(currentMetering))")
-
-                if let listener = self.recordBackListener {
-                    print("🎙️ Timer callback: recordBackListener exists, calling it")
-                    listener(recordBack)
-                } else {
-                    print("🎙️ Timer callback: recordBackListener is nil - not set up yet")
+            print("🎙️ Starting record timer with interval: \(interval)")
+            self.recordTimer?.invalidate()
+            self.recordTimerRecorder = recorder
+            self.recordTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self, weak recorder] _ in
+                HybridSound.sessionQueue.async {
+                    // A tick of a recorder that is gone is dropped; its
+                    // timer was replaced or stopped, and stopping here could
+                    // stop a newer recorder's timer.
+                    guard let self = self, let recorder = recorder else { return }
+                    self.recordTimerTick(recorder)
                 }
             }
-
             print("🎙️ Record timer created and scheduled on main thread")
         }
     }
 
-    private func stopRecordTimer() {
-        stopTimer(for: \.recordTimer)
+    private func recordTimerTick(_ recorder: AVAudioRecorder) {
+        guard recorder === self.audioRecorder, recorder.isRecording else {
+            print("🎙️ Timer callback: recorder is not recording anymore, stopping timer")
+            self.stopRecordTimer(for: recorder)
+            return
+        }
+
+        recorder.updateMeters()
+
+        let currentTime = recorder.currentTime * 1000 // Convert to ms
+        let currentMetering = recorder.averagePower(forChannel: 0)
+
+        let recordBack = RecordBackType(
+            isRecording: recorder.isRecording,
+            currentPosition: currentTime,
+            currentMetering: Double(currentMetering),
+            recordSecs: currentTime
+        )
+
+        // Avoid interpolating RecordBackType directly to prevent Swift IRGen issues on Swift 6
+        print("🎙️ Timer callback: time=\(currentTime)ms, metering=\(currentMetering)")
+
+        if let listener = self.recordBackListener {
+            listener(recordBack)
+        } else {
+            print("🎙️ Timer callback: recordBackListener is nil - not set up yet")
+        }
     }
 
-    private func startPlayTimer() {
+    // Stops the record timer, or only the one ticking for `recorder`, so a
+    // late tick of an earlier recording cannot stop a newer one's timer.
+    private func stopRecordTimer(for recorder: AVAudioRecorder? = nil) {
+        onMain { [weak self] in
+            guard let self = self else { return }
+            if recorder != nil && self.recordTimerRecorder !== recorder { return }
+            self.recordTimer?.invalidate()
+            self.recordTimer = nil
+            self.recordTimerRecorder = nil
+        }
+    }
+
+    // Called on sessionQueue.
+    private func startPlayTimer(for player: AVAudioPlayer, run: Int) {
+        let interval = self.subscriptionDuration
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
 
-            print("🎵 Starting play timer with interval: \(self.subscriptionDuration)")
-            print("🎵 Current thread: \(Thread.current)")
-            print("🎵 Is main thread: \(Thread.isMainThread)")
-
-            self.didEmitPlaybackEnd = false
-
-            self.playTimer = Timer.scheduledTimer(withTimeInterval: self.subscriptionDuration, repeats: true) { [weak self] timer in
-                print("🎵 ===== TIMER CALLBACK FIRED =====")
-                guard let self = self else {
-                    print("🎵 Play timer callback: self is nil")
-                    return
-                }
-
-                // First check if we should stop the timer
-                guard let player = self.audioPlayer, let listener = self.playBackListener else {
-                    print("🎵 Play timer callback: stopping timer - player or listener is nil")
-                    self.stopPlayTimer()
-                    return
-                }
-
-                // Check if player is still playing
-                if !player.isPlaying {
-                    // A user-initiated pause also reports isPlaying == false; it must
-                    // not emit playback-end events or apps treat the pause as the
-                    // track finishing and tear the player down (#819).
-                    if self.isPausedByUser {
-                        print("🎵 Play timer callback: player paused by user, stopping timer without end events")
-                        self.stopPlayTimer()
-                        return
-                    }
-
-                    print("🎵 Play timer callback: player stopped, stopping timer")
-
-                    // Send final callback if duration is available
-                    if player.duration > 0 {
-                        self.emitPlaybackEndEvents(durationMs: player.duration * 1000, includePlaybackUpdate: true)
-                    }
-
-                    self.stopPlayTimer()
-                    return
-                }
-
-                let currentTime = player.currentTime * 1000 // Convert to ms
-                let duration = player.duration * 1000 // Convert to ms
-
-                print("🎵 Play timer callback: currentTime=\(currentTime)ms, duration=\(duration)ms")
-
-                let playBack = PlayBackType(
-                    isMuted: false,
-                    duration: duration,
-                    currentPosition: currentTime
-                )
-
-                listener(playBack)
-
-                // Check if playback finished - use a small threshold for floating point comparison
-                let threshold = 100.0 // 100ms threshold
-                if duration > 0 && currentTime >= (duration - threshold) {
-                    print("🎵 Play timer callback: playback finished by position")
-
-                    self.emitPlaybackEndEvents(durationMs: duration, includePlaybackUpdate: true)
-
-                    self.stopPlayTimer()
-                    return
+            print("🎵 Starting play timer with interval: \(interval)")
+            self.playTimer?.invalidate()
+            self.playTimerRun = run
+            self.playTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                HybridSound.sessionQueue.async {
+                    self?.playTimerTick(run: run)
                 }
             }
-
             print("🎵 Play timer created and scheduled on main thread")
         }
     }
 
-    private func stopPlayTimer() {
-        stopTimer(for: \.playTimer)
-    }
-
-    // A recorder start owns the session from the moment it sets
-    // recordingSession until stopRecorder() or its failure cleanup clears it.
-    // A paused player still owns the session, so resumePlayer() continues
-    // without it being released underneath. A finished player does not.
-    private var isUsingAudioSession: Bool {
-        return self.audioRecorder != nil
-            || self.recordingSession != nil
-            || self.playerOwnsSession
-    }
-
-    // Recording and playback share AVAudioSession.sharedInstance(), across
-    // every instance createSound() returns, and deactivating it stops any
-    // audio objects still running. Release it only when no instance has a
-    // recorder or a playing player left.
-    //
-    // The check and setActive(false) run on sessionQueue, the serial queue
-    // that also runs startPlayer()'s activation and every play(). A release
-    // queued by a stop therefore runs before a later start activates the
-    // session, and no start can land between the check and the deactivation.
-    // The release is asynchronous, so no caller thread, including the main
-    // thread, blocks on setActive(false).
-    // `completion` runs on sessionQueue after the release decision, so a
-    // promise settled from it cannot let the caller start audio that a
-    // still-queued release would then deactivate.
-    private func releaseAudioSessionIfIdle(then completion: (() -> Void)? = nil) {
-        HybridSound.releaseSharedAudioSessionIfIdle(then: completion)
-    }
-
-    private func releaseThenReject(_ promise: Promise<String>, _ message: String) {
-        self.releaseAudioSessionIfIdle {
-            promise.reject(withError: RuntimeError.error(withMessage: message))
-        }
-    }
-
-    // Also releases while a pending startPlayer() anywhere keeps it active.
-    private static func releaseSharedAudioSessionIfIdle(then completion: (() -> Void)? = nil) {
-        sessionQueue.async {
-            defer { completion?() }
-            liveInstancesLock.lock()
-            let instances = liveInstances.allObjects
-            let hasPendingStart = pendingPlayerStarts > 0
-            liveInstancesLock.unlock()
-            if hasPendingStart || instances.contains(where: { $0.isUsingAudioSession }) {
-                print("🔈 Audio session kept active: a start is pending or audio is in use")
-                return
-            }
-            do {
-                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-                print("🔈 Audio session released with notifyOthersOnDeactivation")
-            } catch {
-                print("🔈 Audio session release failed: \(error)")
-            }
-        }
-    }
-
-    // Serial queue for session activation, play(), and release. Keeps
-    // setActive off the main thread, where AVAudioSession warns it can hang
-    // the UI.
-    private static let sessionQueueKey = DispatchSpecificKey<Bool>()
-    private static let sessionQueue: DispatchQueue = {
-        let queue = DispatchQueue(label: "com.hyochan.nitrosound.audio-session")
-        queue.setSpecific(key: sessionQueueKey, value: true)
-        return queue
-    }()
-
-    @discardableResult
-    private static func onSessionQueue<T>(_ work: () throws -> T) rethrows -> T {
-        if DispatchQueue.getSpecific(key: sessionQueueKey) == true {
-            return try work()
-        }
-        return try sessionQueue.sync(execute: work)
-    }
-
-    // A recorder start that fails before an AVAudioRecorder exists, such as a
-    // denied permission, gives the session back. Clearing recordingSession
-    // here also covers a start that stopRecorder() already detached from it.
-    private func releaseAudioSessionAfterFailedRecorderStart(then completion: (() -> Void)? = nil) {
-        self.recordingSession = nil
-        self.releaseAudioSessionIfIdle(then: completion)
-    }
-
-    // Playback that runs to the end never reaches stopPlayer(), so interrupted
-    // apps would stay paused. Skip it when a newer startPlayer() has already
-    // replaced this player; that start owns the session.
-    private func releaseAudioSessionAfterPlaybackEnded(_ player: AVAudioPlayer, then completion: @escaping () -> Void) {
-        // Check and clear the claim on the session queue, so a replacement
-        // start's claim set by its play() cannot be cleared here.
-        let owned = HybridSound.onSessionQueue { () -> Bool in
-            guard player === self.audioPlayer, self.playerOwnsSession else { return false }
-            self.playerOwnsSession = false
-            return true
-        }
-        guard owned else {
-            completion()
+    private func playTimerTick(run: Int) {
+        // First check if we should stop the timer
+        guard run == self.playbackRun,
+              let player = self.audioPlayer,
+              let listener = self.playBackListener else {
+            print("🎵 Play timer callback: stopping timer - run ended, or player or listener is nil")
+            self.stopPlayTimer(run: run)
             return
         }
-        // stop() frees the finished player's audio resources first, since
-        // deactivating while they are still held can fail.
-        player.stop()
-        self.releaseAudioSessionIfIdle(then: completion)
-    }
 
-    private func stopTimer(for keyPath: ReferenceWritableKeyPath<HybridSound, Timer?>) {
-        if Thread.isMainThread {
-            self[keyPath: keyPath]?.invalidate()
-            self[keyPath: keyPath] = nil
-        } else {
-            DispatchQueue.main.sync {
-                self[keyPath: keyPath]?.invalidate()
-                self[keyPath: keyPath] = nil
+        // Check if player is still playing
+        if !player.isPlaying {
+            // A user-initiated pause also reports isPlaying == false; it must
+            // not emit playback-end events or apps treat the pause as the
+            // track finishing and tear the player down (#819).
+            if self.isPausedByUser {
+                print("🎵 Play timer callback: player paused by user, stopping timer without end events")
+                self.stopPlayTimer(run: run)
+                return
             }
+
+            print("🎵 Play timer callback: player stopped, stopping timer")
+
+            // Send final callback if duration is available
+            if player.duration > 0 {
+                self.emitPlaybackEndEvents(run: run, durationMs: player.duration * 1000)
+            }
+
+            self.stopPlayTimer(run: run)
+            return
+        }
+
+        let currentTime = player.currentTime * 1000 // Convert to ms
+        let duration = player.duration * 1000 // Convert to ms
+
+        let playBack = PlayBackType(
+            isMuted: false,
+            duration: duration,
+            currentPosition: currentTime
+        )
+
+        listener(playBack)
+
+        // Check if playback finished - use a small threshold for floating point comparison
+        let threshold = 100.0 // 100ms threshold
+        if duration > 0 && currentTime >= (duration - threshold) {
+            print("🎵 Play timer callback: playback finished by position")
+
+            self.emitPlaybackEndEvents(run: run, durationMs: duration)
+
+            self.stopPlayTimer(run: run)
+            return
         }
     }
 
-    private func emitPlaybackEndEvents(durationMs: Double, includePlaybackUpdate: Bool) {
-        guard !self.didEmitPlaybackEnd else {
+    // Stops the play timer, or only the one ticking for `run`, so a late tick
+    // or finish callback of an earlier run cannot stop the next track's timer.
+    private func stopPlayTimer(run: Int? = nil) {
+        onMain { [weak self] in
+            guard let self = self else { return }
+            if let run = run, run != self.playTimerRun { return }
+            self.playTimer?.invalidate()
+            self.playTimer = nil
+        }
+    }
+
+    // Runs `work` on main: inline when already there, otherwise queued. Never
+    // waits, so sessionQueue is never blocked on the main thread.
+    private func onMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
+    // Emits the final update and the end event once per run.
+    private func emitPlaybackEndEvents(run: Int, durationMs: Double) {
+        guard self.endEmittedRun != run else {
             print("🎵 Playback end already emitted, skipping duplicate")
             return
         }
-        self.didEmitPlaybackEnd = true
+        self.endEmittedRun = run
 
-        if includePlaybackUpdate, let listener = self.playBackListener {
+        if let listener = self.playBackListener {
             let finalPlayBack = PlayBackType(
                 isMuted: false,
                 duration: durationMs,
@@ -1324,20 +1481,124 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
     }
 
+    // Playback that runs to the end never reaches stopPlayer(), so interrupted
+    // apps would stay paused. Runs on sessionQueue. Ignored when the player
+    // was stopped or replaced since, or is playing again. A callback whose
+    // finish a pause, resume or seek already settled is ignored too, however
+    // late it arrives and whatever that operation did to the player.
+    private func handlePlaybackFinished(_ player: AVAudioPlayer) {
+        guard player === self.audioPlayer else {
+            print("🎵 Finish callback is stale, ignoring")
+            return
+        }
+        // Consumed first, whatever the player does now, so a settled finish's
+        // callback that arrives while a resumed run plays cannot later stand
+        // in for that run's own finish.
+        if self.settledFinishCallbacks > 0 {
+            self.settledFinishCallbacks -= 1
+            print("🎵 Finish already settled, ignoring its callback")
+            return
+        }
+        guard !player.isPlaying else {
+            print("🎵 Finish callback is stale, ignoring")
+            return
+        }
+        self.finishPlayback(player)
+    }
+
+    // The finish callback can arrive after later operations on the same
+    // player, since it reaches this queue through main. A player that this
+    // instance still holds the session for, that is neither playing nor
+    // paused by the user, and that has rewound to the start, finished on its
+    // own (an interruption leaves it partway through). Each pause, resume and
+    // seek settles such a finish first, in order with itself, and the
+    // callback that follows is then ignored.
+    private func settleObservedFinish() {
+        guard let player = self.audioPlayer,
+              !player.isPlaying,
+              player.currentTime <= 0.001 else { return }
+        self.settleFinish(player)
+    }
+
+    // Settles a finish of the current run that an operation observed before
+    // its callback: ends the run now and counts the callback still to come.
+    private func settleFinish(_ player: AVAudioPlayer) {
+        guard player === self.audioPlayer,
+              self.playerOwnsSession,
+              !self.isPausedByUser else { return }
+        print("🎵 Settling a finish observed before its callback")
+        self.finishPlayback(player)
+        self.settledFinishCallbacks += 1
+    }
+
+    // Ends the current run after the player finished on its own.
+    private func finishPlayback(_ player: AVAudioPlayer) {
+        let run = self.playbackRun
+        self.isPausedByUser = false
+
+        if self.playerOwnsSession {
+            self.playerOwnsSession = false
+            // stop() frees the finished player's audio resources first, since
+            // deactivating while they are still held can fail.
+            player.stop()
+            HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+        }
+
+        // Emitted after the release decision, so a next-track startPlayer()
+        // from the end listener activates after it.
+        self.emitPlaybackEndEvents(run: run, durationMs: player.duration * 1000)
+        self.stopPlayTimer(run: run)
+    }
+
+    // MARK: - Shared audio session
+
+    // A recorder start owns the session from the moment it takes its claim
+    // until the claim is consumed. A paused player still owns the session, so
+    // resumePlayer() continues without it being released underneath. A
+    // finished player does not.
+    private var isUsingAudioSession: Bool {
+        return self.audioRecorder != nil
+            || self.recorderClaim != nil
+            || self.playerOwnsSession
+    }
+
+    // Recording and playback share AVAudioSession.sharedInstance(), across
+    // every instance createSound() returns, and deactivating it stops any
+    // audio objects still running. Release it only when no instance has a
+    // recorder, a playing player, or a start in flight.
+    //
+    // Runs on sessionQueue, the serial queue that also runs every activation,
+    // play() and transition, so no start can land between the check and the
+    // deactivation, and a promise settled after it cannot let the caller start
+    // audio that the release would then deactivate. Keeps setActive off the
+    // main thread, where AVAudioSession warns it can hang the UI.
+    private static func releaseSharedAudioSessionIfIdleOnQueue() {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        liveInstancesLock.lock()
+        let instances = liveInstances.allObjects
+        liveInstancesLock.unlock()
+        if pendingPlayerStarts > 0 || instances.contains(where: { $0.isUsingAudioSession }) {
+            print("🔈 Audio session kept active: a start is pending or audio is in use")
+            return
+        }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            print("🔈 Audio session released with notifyOthersOnDeactivation")
+        } catch {
+            print("🔈 Audio session release failed: \(error)")
+        }
+    }
+
+    private static let sessionQueue = DispatchQueue(label: "com.hyochan.nitrosound.audio-session")
+
     // Every live instance, so the session idle check covers instances that
     // share the process-wide AVAudioSession. Weak, so it never extends a
     // lifetime.
     private static let liveInstances = NSHashTable<HybridSound>.weakObjects()
     private static let liveInstancesLock = NSLock()
     // startPlayer() calls between activating the session and play(), across
-    // instances. Guarded by liveInstancesLock.
+    // instances. Accessed on sessionQueue.
     private static var pendingPlayerStarts = 0
-
-    private static func adjustPendingPlayerStarts(by delta: Int) {
-        liveInstancesLock.lock()
-        pendingPlayerStarts += delta
-        liveInstancesLock.unlock()
-    }
 
     override init() {
         super.init()
@@ -1346,24 +1607,72 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         HybridSound.liveInstancesLock.unlock()
     }
 
+    // MARK: - Disposal
+
+    // Called from JS dispose(). Stops everything this instance runs and gives
+    // back its hold on the session now, rather than whenever the object is
+    // deallocated. A recorder start still waiting on its permission prompt
+    // is cancelled: its claim is consumed here, so the start ends without
+    // recording, and neither its callback nor deinit releases for it again.
+    public func dispose() {
+        HybridSound.sessionQueue.async {
+            self.playbackRun += 1
+            var release = self.cancelPendingPlayerStart("Sound was disposed")
+            if self.discardPlayer() {
+                release = true
+            }
+            if let recorder = self.audioRecorder {
+                recorder.stop()
+                self.audioRecorder = nil
+                self.stopRecordTimer()
+                release = true
+            }
+            if let claim = self.recorderClaim {
+                self.recorderClaim = nil
+                if claim.cancel() {
+                    release = true
+                }
+            }
+            if release {
+                HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+            }
+        }
+    }
+
     // MARK: - AVAudioPlayerDelegate via proxy
     deinit {
-        recordTimer?.invalidate()
-        playTimer?.invalidate()
+        // Nothing else holds the instance any more, so its state can be read
+        // here. The cleanup runs on sessionQueue without it.
+        let recorder = self.audioRecorder
+        let player = self.audioPlayer
+        let claim = self.recorderClaim
+        let pendingStart = self.pendingPlayerStart
         // An instance disposed without stopping would otherwise never give
         // back a session it owned, including one another instance's stop left
         // active for it.
-        let ownedSession = self.isUsingAudioSession || self.recordingSession != nil
-        audioRecorder?.stop()
-        audioPlayer?.stop()
-        audioEngine?.stop()
-        audioRecorder = nil
-        audioPlayer = nil
-        audioPlayerNode = nil
-        audioEngine = nil
-        recordingSession = nil
-        if ownedSession {
-            HybridSound.releaseSharedAudioSessionIfIdle()
+        let ownedSession = recorder != nil || self.playerOwnsSession
+        let timers = [self.recordTimer, self.playTimer]
+
+        DispatchQueue.main.async {
+            timers.forEach { $0?.invalidate() }
+        }
+
+        HybridSound.sessionQueue.async {
+            recorder?.stop()
+            player?.stop()
+            var release = ownedSession
+            // The permission callback of a start in its prompt may consume
+            // the same claim; whichever comes first releases.
+            if claim?.cancel() == true {
+                release = true
+            }
+            if let start = pendingStart, start.finish() {
+                start.promise.reject(withError: RuntimeError.error(withMessage: "Self is nil"))
+                release = true
+            }
+            if release {
+                HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
+            }
         }
     }
 
@@ -1374,14 +1683,8 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
             print("🎵 AVAudioPlayer finished playing. success=\(flag)")
             guard let owner = owner else { return }
-            let finalDurationMs = player.duration * 1000
-            // Emit after the release decision, so a next-track startPlayer()
-            // from the end listener activates after it.
-            owner.releaseAudioSessionAfterPlaybackEnded(player) {
-                DispatchQueue.main.async {
-                    owner.emitPlaybackEndEvents(durationMs: finalDurationMs, includePlaybackUpdate: true)
-                    owner.stopPlayTimer()
-                }
+            HybridSound.sessionQueue.async {
+                owner.handlePlaybackFinished(player)
             }
         }
 
@@ -1390,6 +1693,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
     }
 
+    // Accessed on sessionQueue.
     private var playerDelegateProxy: AudioPlayerDelegateProxy?
     private func ensurePlayerDelegate() {
         if playerDelegateProxy == nil { playerDelegateProxy = AudioPlayerDelegateProxy(owner: self) }
