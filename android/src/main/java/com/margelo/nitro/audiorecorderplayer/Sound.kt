@@ -34,6 +34,10 @@ class HybridSound : HybridSoundSpec() {
     // that stop's result. Non-null only while a stop is in flight.
     private var inFlightStopWaiters: MutableList<Promise<String>>? = null
 
+    // Each startRecorder() and stopRecorder() call takes the next generation;
+    // a start adopts its recorder only if no later call was made meanwhile.
+    private var recorderGeneration = 0L
+
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingUri: String? = null
@@ -138,6 +142,14 @@ class HybridSound : HybridSoundSpec() {
             AVLinearPCMIsNonInterleavedIOS = null,
             AVSampleRateKeyIOS = null
         )
+
+        // Register this start on the calling thread, so a later startRecorder()
+        // or stopRecorder() supersedes it in call order, before it adopts its
+        // recorder. A pending start also has no finished recording to repeat.
+        val generation = synchronized(recorderLock) {
+            lastRecordingUri = null
+            ++recorderGeneration
+        }
 
         // Return immediately and process in background
         CoroutineScope(Dispatchers.IO).launch {
@@ -269,11 +281,24 @@ class HybridSound : HybridSoundSpec() {
                 val startedAt = System.currentTimeMillis()
                 // Whoever removes a recorder from mediaRecorder releases it: a
                 // newer start here, stopRecorder(), or the silenced cleanup below.
-                val replaced = synchronized(recorderLock) {
-                    val previous = mediaRecorder
-                    mediaRecorder = recorder
-                    currentRecordingPath = filePath
-                    previous
+                var replaced: MediaRecorder? = null
+                val superseded = synchronized(recorderLock) {
+                    if (recorderGeneration != generation) {
+                        true
+                    } else {
+                        replaced = mediaRecorder
+                        mediaRecorder = recorder
+                        currentRecordingPath = filePath
+                        false
+                    }
+                }
+                if (superseded) {
+                    // A later startRecorder() or stopRecorder() was called while
+                    // this start was setting up, so it never hands over a recording.
+                    runCatching { recorder.stop() }
+                    recorder.release()
+                    promise.reject(Exception(RECORDING_STOPPED_BEFORE_START_MESSAGE))
+                    return@launch
                 }
                 adopted = true
                 replaced?.let {
@@ -367,6 +392,13 @@ class HybridSound : HybridSoundSpec() {
 
     override fun stopRecorder(): Promise<String> {
         val promise = Promise<String>()
+
+        // Supersede a start still setting up, on the calling thread, so a stop
+        // made right after startRecorder() cancels it; that start then rejects
+        // and this stop resolves "recorder already stopped".
+        synchronized(recorderLock) {
+            recorderGeneration++
+        }
 
         // Return immediately and process in background
         CoroutineScope(Dispatchers.IO).launch {
