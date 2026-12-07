@@ -30,3 +30,9 @@ Calls on one instance take effect in the order you make them:
 - A `startPlayer()` that is still loading is cancelled by a later `startPlayer()` or `stopPlayer()` on the same instance, and rejects with `Player start was superseded`. A new `startPlayer()` also stops the track that instance was playing.
 - A `stopRecorder()` made while `startRecorder()` is still pending (for example, while the microphone permission prompt is showing) cancels that start, which rejects with `Recording was stopped before it started`. Since nothing was recorded, that `stopRecorder()` resolves with `"recorder already stopped"` rather than a file path. `dispose()` cancels a pending start the same way.
 - Several `stopRecorder()` calls made while one stop is in progress all resolve with the same file path.
+
+## Android: recording while another app uses the microphone (#614)
+
+Since Android 10, starting a recording does not fail when another app holds the microphone, for example during a phone call. The system lets the recording start but silences it, so the file contains only silence. On Android 10 and later, `startRecorder()` checks for this right after the recording starts. If the system reports the recording as silenced, `startRecorder()` deletes the empty file and rejects with `Microphone is in use by another app; the recording would be silent`, much as iOS fails when it cannot activate the audio session. On some devices Android refuses the recording outright instead, and `startRecorder()` rejects with the system's `start failed` error.
+
+This check runs only when the recording starts. If another app takes the microphone during a recording, the rest of that recording is silent and no error is reported. Android 9 and earlier don't report whether a recording is silenced, so `startRecorder()` starts as before there.

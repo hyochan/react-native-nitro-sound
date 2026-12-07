@@ -245,7 +245,7 @@ The default recording path is app-private storage, so legacy external-storage pe
 | mmss                      |                 `number` seconds                 |     `string`      | Convert seconds to `minute:second` string             |
 | mmssss                    |                 `number` seconds                 |     `string`      | Convert seconds to `minute:second:millisecond` string |
 | setSubscriptionDuration   |                `number` duration                 |      `void`       | Set callback interval in ms (default 500ms)           |
-| startRecorder             |       `string?` uri, `AudioSet?` audioSet,       | `Promise<string>` | Start recording with optional path and audio settings |
+| startRecorder             |       `string?` uri, `AudioSet?` audioSet,       | `Promise<string>` | Start recording with optional path and audio settings. On Android 10 and later, it rejects with `"Microphone is in use by another app; the recording would be silent"` when another app (for example, a phone call) holds the microphone |
 |                           |            `boolean?` meteringEnabled            |                   |                                                       |
 | pauseRecorder             |                                                  | `Promise<string>` | Pause recording                                       |
 | resumeRecorder            |                                                  | `Promise<string>` | Resume recording                                      |
