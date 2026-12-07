@@ -75,6 +75,11 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
     const onRecord: (e: RecordBackType) => void = (e) => {
       lastRecordRef.current = e;
       options.onRecord?.({ ...e, ended: e.isRecording === false });
+      // Native reports a recording that ended without stopRecorder(), such as
+      // one a failed replacement start already stopped on Android.
+      if (e.isRecording === false) {
+        setState((s) => ({ ...s, isRecording: false }));
+      }
     };
 
     const onPlay: (e: PlayBackType) => void = (e) => {

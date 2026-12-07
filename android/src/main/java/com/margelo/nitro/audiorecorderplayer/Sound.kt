@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.content.Context
 import com.facebook.react.bridge.ReactApplicationContext
 import com.margelo.nitro.NitroModules
@@ -16,21 +17,31 @@ import com.margelo.nitro.core.Promise
 import java.io.File
 import java.util.Timer
 import java.util.TimerTask
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlin.math.log10
 
 class HybridSound : HybridSoundSpec() {
-    private var mediaRecorder: MediaRecorder? = null
+    // Recorder state is owned by recorderExecutor: every startRecorder(),
+    // stopRecorder(), pauseRecorder() and resumeRecorder() call runs its work
+    // there, one at a time, in the order the calls were made. Its one thread
+    // exits when idle, so an instance holds no thread between calls.
+    @Volatile private var mediaRecorder: MediaRecorder? = null
     private var mediaPlayer: MediaPlayer? = null
     private var currentRecordingPath: String? = null
+    private val recorderExecutor = ThreadPoolExecutor(
+        0, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()
+    )
 
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingUri: String? = null
 
-    private var recordTimer: Timer? = null
+    @Volatile private var recordTimer: Timer? = null
     private var playTimer: Timer? = null
     private val mediaPlayerLock = Any()
     private var preparingMediaPlayer: MediaPlayer? = null
@@ -90,6 +101,17 @@ class HybridSound : HybridSoundSpec() {
        * Default metering value when metering is disabled.
        */
       private const val METERING_DISABLED_VALUE = 0.0
+
+      /**
+       * How long startRecorder() waits for the system to report the new
+       * recording's configuration before treating it as not silenced.
+       */
+      private const val SILENCE_CHECK_TIMEOUT_MS = 500L
+
+      private const val SILENCE_CHECK_INTERVAL_MS = 20L
+
+      private const val MICROPHONE_SILENCED_MESSAGE =
+          "Microphone is in use by another app; the recording would be silent"
     }
 
     // Recording methods
@@ -99,9 +121,6 @@ class HybridSound : HybridSoundSpec() {
         meteringEnabled: Boolean?
     ): Promise<String> {
         val promise = Promise<String>()
-
-      // For audio metering
-      this.meteringEnabled = meteringEnabled ?: false
 
                 // Sanitize audioSets to ignore iOS-specific fields on Android to prevent crashes
         val sanitizedAudioSets = audioSets?.copy(
@@ -117,25 +136,41 @@ class HybridSound : HybridSoundSpec() {
             AVSampleRateKeyIOS = null
         )
 
-        // Return immediately and process in background
-        CoroutineScope(Dispatchers.IO).launch {
+        // Runs after every earlier recorder call on this instance has settled,
+        // and before any later one starts.
+        recorderExecutor.execute {
+            var starting: MediaRecorder? = null
+            var replacedRecording = false
             try {
+            // For audio metering
+            this.meteringEnabled = meteringEnabled ?: false
+
+            // A start has no finished recording for a later stop to repeat.
+            lastRecordingUri = null
+
             // Create file path
             val filePath = uri ?: run {
                 val dir = context.filesDir
                 val fileName = "sound_${System.currentTimeMillis()}.mp4"
                 File(dir, fileName).absolutePath
             }
-            // Store the recording path
-            currentRecordingPath = filePath
+            // A new start replaces the recording this instance was making.
+            mediaRecorder?.let { previous ->
+                replacedRecording = true
+                mediaRecorder = null
+                currentRecordingPath = null
+                handler.post { stopRecordTimer() }
+                runCatching { previous.stop() }
+                previous.release()
+            }
 
             // Initialize MediaRecorder
-            mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
             } else {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
-            }.apply {
+            }.also { starting = it }.apply {
                 // Set audio source
                 val audioSource = when (sanitizedAudioSets?.AudioSourceAndroid) {
                     AudioSourceAndroidType.DEFAULT -> MediaRecorder.AudioSource.DEFAULT
@@ -241,12 +276,28 @@ class HybridSound : HybridSoundSpec() {
                 // Set output file
                 setOutputFile(filePath)
 
-                // Prepare and start
                 prepare()
-                start()
             }
+                recorder.start()
+                val startedAt = System.currentTimeMillis()
 
-                recordStartTime = System.currentTimeMillis()
+                // Since Android 10, start() succeeds while another app holds the
+                // microphone, and this recorder only captures silence (#614).
+                // Reject instead, as iOS does when it cannot activate the session.
+                if (isSilencedByAnotherApp(recorder)) {
+                    runCatching { recorder.stop() }
+                    recorder.release()
+                    starting = null
+                    File(filePath).delete()
+                    if (replacedRecording) notifyRecordingEnded()
+                    promise.reject(Exception(MICROPHONE_SILENCED_MESSAGE))
+                    return@execute
+                }
+
+                mediaRecorder = recorder
+                currentRecordingPath = filePath
+                starting = null
+                recordStartTime = startedAt
                 pausedRecordTime = 0L
 
                 // Start timer on main thread
@@ -257,6 +308,10 @@ class HybridSound : HybridSoundSpec() {
                 val fileUri = Uri.fromFile(File(filePath)).toString()
                 promise.resolve(fileUri)
             } catch (e: Exception) {
+                // A recorder whose setup or start() threw was never adopted;
+                // release it so it doesn't keep holding the audio input.
+                starting?.release()
+                if (replacedRecording) notifyRecordingEnded()
                 promise.reject(e)
             }
         }
@@ -264,56 +319,98 @@ class HybridSound : HybridSoundSpec() {
         return promise
     }
 
-    override fun pauseRecorder(): Promise<String> {
-        return Promise.parallel {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                mediaRecorder?.pause()
-                pausedRecordTime = System.currentTimeMillis() - recordStartTime
-                stopRecordTimer()
-                "Recorder paused"
-            } else {
-                throw Exception("Pause is not supported on Android API < 24")
-            }
+    // A start that replaced a recording and then failed leaves nothing
+    // recording; tell the record listener, as stopRecorder() callers expect.
+    private fun notifyRecordingEnded() {
+        handler.post {
+            recordBackListener?.invoke(
+                RecordBackType(
+                    isRecording = false,
+                    currentPosition = 0.0,
+                    currentMetering = null,
+                    recordSecs = 0.0
+                )
+            )
         }
     }
 
-    override fun resumeRecorder(): Promise<String> {
-        return Promise.parallel {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                mediaRecorder?.resume()
-                recordStartTime = System.currentTimeMillis() - pausedRecordTime
-                startRecordTimer()
-                "Recorder resumed"
-            } else {
-                throw Exception("Resume is not supported on Android API < 24")
+    // The system reports the recording's configuration, including whether
+    // another app's capture silences it, shortly after start() (API 29+).
+    // Runs on recorderExecutor, so it blocks only later recorder calls.
+    private fun isSilencedByAnotherApp(recorder: MediaRecorder): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val startedAt = SystemClock.elapsedRealtime()
+        while (true) {
+            val config = runCatching { recorder.activeRecordingConfiguration }.getOrNull()
+            if (config != null) return config.isClientSilenced
+            if (SystemClock.elapsedRealtime() - startedAt >= SILENCE_CHECK_TIMEOUT_MS) return false
+            Thread.sleep(SILENCE_CHECK_INTERVAL_MS)
+        }
+    }
+
+    override fun pauseRecorder(): Promise<String> {
+        val promise = Promise<String>()
+        recorderExecutor.execute {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    mediaRecorder?.pause()
+                    pausedRecordTime = System.currentTimeMillis() - recordStartTime
+                    stopRecordTimer()
+                    promise.resolve("Recorder paused")
+                } else {
+                    throw Exception("Pause is not supported on Android API < 24")
+                }
+            } catch (e: Exception) {
+                promise.reject(e)
             }
         }
+        return promise
+    }
+
+    override fun resumeRecorder(): Promise<String> {
+        val promise = Promise<String>()
+        recorderExecutor.execute {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    mediaRecorder?.resume()
+                    recordStartTime = System.currentTimeMillis() - pausedRecordTime
+                    startRecordTimer()
+                    promise.resolve("Recorder resumed")
+                } else {
+                    throw Exception("Resume is not supported on Android API < 24")
+                }
+            } catch (e: Exception) {
+                promise.reject(e)
+            }
+        }
+        return promise
     }
 
     override fun stopRecorder(): Promise<String> {
         val promise = Promise<String>()
 
-        // Return immediately and process in background
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                val recorder = mediaRecorder
-                if (recorder == null) {
-                    // stopRecorder is idempotent: a second call after the recorder
-                    // was already stopped resolves with the same URI as the first
-                    // one, so a double-tapped stop button cannot hand the caller a
-                    // sentinel string where it expects a file path (#789, #693).
-                    handler.post {
-                        stopRecordTimer()
-                    }
-                    promise.resolve(lastRecordingUri ?: "recorder already stopped")
-                    return@launch
+        recorderExecutor.execute {
+            val recorder = mediaRecorder
+            val path = currentRecordingPath
+            if (recorder == null) {
+                // stopRecorder is idempotent: a second call after the recorder
+                // was already stopped resolves with the same URI as the first
+                // one, so a double-tapped stop button cannot hand the caller a
+                // sentinel string where it expects a file path (#789, #693).
+                handler.post {
+                    stopRecordTimer()
                 }
+                promise.resolve(lastRecordingUri ?: "recorder already stopped")
+                return@execute
+            }
+            mediaRecorder = null
+            currentRecordingPath = null
 
+            try {
                 recorder.apply {
                     stop()
                     release()
                 }
-                mediaRecorder = null
 
                 // Reset metering state
                 meteringEnabled = false
@@ -324,22 +421,22 @@ class HybridSound : HybridSoundSpec() {
                     stopRecordTimer()
                 }
 
-                val path = currentRecordingPath
-                currentRecordingPath = null // State is cleared regardless of outcome
-                
                 path?.let {
                     val fileUri = Uri.fromFile(File(it)).toString()
                     lastRecordingUri = fileUri
                     promise.resolve(fileUri)
                 } ?: promise.reject(Exception("Recorder not started or path is unavailable."))
             } catch (e: Exception) {
-                mediaRecorder?.release()
-                mediaRecorder = null
+                recorder.release()
 
                 // Reset metering state even on error
                 meteringEnabled = false
                 lastMeteringUpdateTime = 0L
                 lastMeteringValue = SILENCE_THRESHOLD_DB
+
+                handler.post {
+                    stopRecordTimer()
+                }
 
                 promise.reject(e)
             }
@@ -802,8 +899,9 @@ class HybridSound : HybridSoundSpec() {
 
     private fun startRecordTimer() {
         recordTimer?.cancel()
-        recordTimer = Timer()
-        recordTimer?.scheduleAtFixedRate(object : TimerTask() {
+        val timer = Timer()
+        recordTimer = timer
+        timer.scheduleAtFixedRate(object : TimerTask() {
             override fun run() {
                 val currentTime = System.currentTimeMillis() - recordStartTime
                 val meteringValue = if (meteringEnabled) {
@@ -818,6 +916,10 @@ class HybridSound : HybridSoundSpec() {
                 }
 
                 handler.post {
+                    // cancel() does not stop a tick already running; drop one
+                    // that lands after its timer was stopped or replaced, so it
+                    // cannot follow a final isRecording = false event.
+                    if (recordTimer !== timer) return@post
                     recordBackListener?.invoke(
                         RecordBackType(
                             isRecording = true,
