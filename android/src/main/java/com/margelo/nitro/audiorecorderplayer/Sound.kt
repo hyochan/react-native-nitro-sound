@@ -138,6 +138,7 @@ class HybridSound : HybridSoundSpec() {
         // Return immediately and process in background
         CoroutineScope(Dispatchers.IO).launch {
             var startingRecorder: MediaRecorder? = null
+            var adopted = false
             try {
             // Create file path
             val filePath = uri ?: run {
@@ -262,9 +263,18 @@ class HybridSound : HybridSoundSpec() {
                 start()
             }
                 val startedAt = System.currentTimeMillis()
-                synchronized(recorderLock) {
+                // Whoever removes a recorder from mediaRecorder releases it: a
+                // newer start here, stopRecorder(), or the silenced cleanup below.
+                val replaced = synchronized(recorderLock) {
+                    val previous = mediaRecorder
                     mediaRecorder = recorder
                     currentRecordingPath = filePath
+                    previous
+                }
+                adopted = true
+                replaced?.let {
+                    runCatching { it.stop() }
+                    it.release()
                 }
 
                 // Since Android 10, start() succeeds while another app holds the
@@ -274,8 +284,9 @@ class HybridSound : HybridSoundSpec() {
                 var rejection: String? = null
                 synchronized(recorderLock) {
                     if (mediaRecorder !== recorder) {
-                        // stopRecorder() took this recorder during the check, so
-                        // this start did not hand over a recording.
+                        // stopRecorder() or a newer start took this recorder
+                        // during the check and released it, so this start did
+                        // not hand over a recording.
                         rejection = RECORDING_STOPPED_BEFORE_START_MESSAGE
                     } else if (silenced) {
                         mediaRecorder = null
@@ -302,7 +313,7 @@ class HybridSound : HybridSoundSpec() {
             } catch (e: Exception) {
                 // A recorder whose setup or start() threw was never adopted;
                 // release it so it doesn't keep holding the audio input.
-                startingRecorder?.let { if (mediaRecorder !== it) it.release() }
+                if (!adopted) startingRecorder?.release()
                 promise.reject(e)
             }
         }
