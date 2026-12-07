@@ -271,38 +271,34 @@ class HybridSound : HybridSoundSpec() {
                 // microphone, and this recorder only captures silence (#614).
                 // Reject instead, as iOS does when it cannot activate the session.
                 val silenced = isSilencedByAnotherApp(recorder)
-                val stillOwned = synchronized(recorderLock) {
-                    val owned = mediaRecorder === recorder
-                    if (owned && silenced) {
+                var rejection: String? = null
+                synchronized(recorderLock) {
+                    if (mediaRecorder !== recorder) {
+                        // stopRecorder() took this recorder during the check, so
+                        // this start did not hand over a recording.
+                        rejection = RECORDING_STOPPED_BEFORE_START_MESSAGE
+                    } else if (silenced) {
                         mediaRecorder = null
                         currentRecordingPath = null
+                        rejection = MICROPHONE_SILENCED_MESSAGE
+                    } else {
+                        // Settle while this start still owns the recorder, so a
+                        // stopRecorder() that takes it next resolves after this
+                        // start and stops the timer after it was started.
+                        recordStartTime = startedAt
+                        pausedRecordTime = 0L
+                        handler.post {
+                            startRecordTimer()
+                        }
+                        promise.resolve(Uri.fromFile(File(filePath)).toString())
                     }
-                    owned
                 }
-                if (!stillOwned) {
-                    // stopRecorder() took this recorder during the check, so this
-                    // start did not hand over a recording.
-                    promise.reject(Exception(RECORDING_STOPPED_BEFORE_START_MESSAGE))
-                    return@launch
-                }
-                if (silenced) {
+                if (rejection == MICROPHONE_SILENCED_MESSAGE) {
                     runCatching { recorder.stop() }
                     recorder.release()
                     File(filePath).delete()
-                    promise.reject(Exception(MICROPHONE_SILENCED_MESSAGE))
-                    return@launch
                 }
-
-                recordStartTime = startedAt
-                pausedRecordTime = 0L
-
-                // Start timer on main thread
-                handler.post {
-                    startRecordTimer()
-                }
-
-                val fileUri = Uri.fromFile(File(filePath)).toString()
-                promise.resolve(fileUri)
+                rejection?.let { promise.reject(Exception(it)) }
             } catch (e: Exception) {
                 // A recorder whose setup or start() threw was never adopted;
                 // release it so it doesn't keep holding the audio input.
