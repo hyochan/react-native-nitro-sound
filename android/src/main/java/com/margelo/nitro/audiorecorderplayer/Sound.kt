@@ -17,6 +17,7 @@ import com.margelo.nitro.core.Promise
 import java.io.File
 import java.util.Timer
 import java.util.TimerTask
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -36,7 +37,7 @@ class HybridSound : HybridSoundSpec() {
 
     // Each startRecorder() and stopRecorder() call takes the next generation;
     // a start adopts its recorder only if no later call was made meanwhile.
-    private var recorderGeneration = 0L
+    private val recorderGeneration = AtomicLong()
 
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
@@ -146,10 +147,8 @@ class HybridSound : HybridSoundSpec() {
         // Register this start on the calling thread, so a later startRecorder()
         // or stopRecorder() supersedes it in call order, before it adopts its
         // recorder. A pending start also has no finished recording to repeat.
-        val generation = synchronized(recorderLock) {
-            lastRecordingUri = null
-            ++recorderGeneration
-        }
+        lastRecordingUri = null
+        val generation = recorderGeneration.incrementAndGet()
 
         // Return immediately and process in background
         CoroutineScope(Dispatchers.IO).launch {
@@ -274,16 +273,24 @@ class HybridSound : HybridSoundSpec() {
                 // Set output file
                 setOutputFile(filePath)
 
-                // Prepare and start
                 prepare()
-                start()
             }
-                val startedAt = System.currentTimeMillis()
+                // Start and adopt the recorder in one step under recorderLock. A
+                // later startRecorder() or stopRecorder() cancels this start; when
+                // one was called before or during start(), the recorder is stopped
+                // and released here, before a stop can take the lock and resolve.
                 // Whoever removes a recorder from mediaRecorder releases it: a
                 // newer start here, stopRecorder(), or the silenced cleanup below.
                 var replaced: MediaRecorder? = null
+                var startedAt = 0L
                 val superseded = synchronized(recorderLock) {
-                    if (recorderGeneration != generation) {
+                    if (recorderGeneration.get() == generation) {
+                        recorder.start()
+                        startedAt = System.currentTimeMillis()
+                    }
+                    if (recorderGeneration.get() != generation) {
+                        runCatching { recorder.stop() }
+                        recorder.release()
                         true
                     } else {
                         replaced = mediaRecorder
@@ -293,10 +300,7 @@ class HybridSound : HybridSoundSpec() {
                     }
                 }
                 if (superseded) {
-                    // A later startRecorder() or stopRecorder() was called while
-                    // this start was setting up, so it never hands over a recording.
-                    runCatching { recorder.stop() }
-                    recorder.release()
+                    // This start never hands over a recording.
                     promise.reject(Exception(RECORDING_STOPPED_BEFORE_START_MESSAGE))
                     return@launch
                 }
@@ -396,9 +400,7 @@ class HybridSound : HybridSoundSpec() {
         // Supersede a start still setting up, on the calling thread, so a stop
         // made right after startRecorder() cancels it; that start then rejects
         // and this stop resolves "recorder already stopped".
-        synchronized(recorderLock) {
-            recorderGeneration++
-        }
+        recorderGeneration.incrementAndGet()
 
         // Return immediately and process in background
         CoroutineScope(Dispatchers.IO).launch {
