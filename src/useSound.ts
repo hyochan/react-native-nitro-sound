@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform } from 'react-native';
 import type {
   Sound as SoundType,
   PlayBackType,
@@ -76,6 +75,11 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
     const onRecord: (e: RecordBackType) => void = (e) => {
       lastRecordRef.current = e;
       options.onRecord?.({ ...e, ended: e.isRecording === false });
+      // Native reports a recording that ended without stopRecorder(), such as
+      // one a failed replacement start already stopped on Android.
+      if (e.isRecording === false) {
+        setState((s) => ({ ...s, isRecording: false }));
+      }
     };
 
     const onPlay: (e: PlayBackType) => void = (e) => {
@@ -114,17 +118,7 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
   // Controls (wrap to update local state eagerly when appropriate)
   const startRecorder = useCallback<SoundType['startRecorder']>(
     async (...args) => {
-      let res: string;
-      try {
-        res = await ensureSoundActivation(soundRef).startRecorder(...args);
-      } catch (e) {
-        // Android stops the recording a new start replaces before that start
-        // can fail; iOS keeps it, so its state stays as it was.
-        if (Platform.OS === 'android') {
-          setState((s) => ({ ...s, isRecording: false }));
-        }
-        throw e;
-      }
+      const res = await ensureSoundActivation(soundRef).startRecorder(...args);
       setState((s) => ({ ...s, isRecording: true }));
       return res;
     },

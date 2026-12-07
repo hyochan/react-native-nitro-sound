@@ -140,6 +140,7 @@ class HybridSound : HybridSoundSpec() {
         // and before any later one starts.
         recorderExecutor.execute {
             var starting: MediaRecorder? = null
+            var replacedRecording = false
             try {
             // For audio metering
             this.meteringEnabled = meteringEnabled ?: false
@@ -155,6 +156,7 @@ class HybridSound : HybridSoundSpec() {
             }
             // A new start replaces the recording this instance was making.
             mediaRecorder?.let { previous ->
+                replacedRecording = true
                 mediaRecorder = null
                 currentRecordingPath = null
                 handler.post { stopRecordTimer() }
@@ -287,6 +289,7 @@ class HybridSound : HybridSoundSpec() {
                     recorder.release()
                     starting = null
                     File(filePath).delete()
+                    if (replacedRecording) notifyRecordingEnded()
                     promise.reject(Exception(MICROPHONE_SILENCED_MESSAGE))
                     return@execute
                 }
@@ -308,11 +311,27 @@ class HybridSound : HybridSoundSpec() {
                 // A recorder whose setup or start() threw was never adopted;
                 // release it so it doesn't keep holding the audio input.
                 starting?.release()
+                if (replacedRecording) notifyRecordingEnded()
                 promise.reject(e)
             }
         }
 
         return promise
+    }
+
+    // A start that replaced a recording and then failed leaves nothing
+    // recording; tell the record listener, as stopRecorder() callers expect.
+    private fun notifyRecordingEnded() {
+        handler.post {
+            recordBackListener?.invoke(
+                RecordBackType(
+                    isRecording = false,
+                    currentPosition = 0.0,
+                    currentMetering = null,
+                    recordSecs = 0.0
+                )
+            )
+        }
     }
 
     // The system reports the recording's configuration, including whether
