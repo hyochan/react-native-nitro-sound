@@ -41,7 +41,7 @@ class HybridSound : HybridSoundSpec() {
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingUri: String? = null
 
-    private var recordTimer: Timer? = null
+    @Volatile private var recordTimer: Timer? = null
     private var playTimer: Timer? = null
     private val mediaPlayerLock = Any()
     private var preparingMediaPlayer: MediaPlayer? = null
@@ -899,8 +899,9 @@ class HybridSound : HybridSoundSpec() {
 
     private fun startRecordTimer() {
         recordTimer?.cancel()
-        recordTimer = Timer()
-        recordTimer?.scheduleAtFixedRate(object : TimerTask() {
+        val timer = Timer()
+        recordTimer = timer
+        timer.scheduleAtFixedRate(object : TimerTask() {
             override fun run() {
                 val currentTime = System.currentTimeMillis() - recordStartTime
                 val meteringValue = if (meteringEnabled) {
@@ -915,6 +916,10 @@ class HybridSound : HybridSoundSpec() {
                 }
 
                 handler.post {
+                    // cancel() does not stop a tick already running; drop one
+                    // that lands after its timer was stopped or replaced, so it
+                    // cannot follow a final isRecording = false event.
+                    if (recordTimer !== timer) return@post
                     recordBackListener?.invoke(
                         RecordBackType(
                             isRecording = true,
