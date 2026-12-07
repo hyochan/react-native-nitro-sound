@@ -102,6 +102,9 @@ class HybridSound : HybridSoundSpec() {
 
       private const val MICROPHONE_SILENCED_MESSAGE =
           "Microphone is in use by another app; the recording would be silent"
+
+      private const val RECORDING_STOPPED_BEFORE_START_MESSAGE =
+          "Recording was stopped before it started"
     }
 
     // Recording methods
@@ -258,6 +261,7 @@ class HybridSound : HybridSoundSpec() {
                 prepare()
                 start()
             }
+                val startedAt = System.currentTimeMillis()
 
                 // Since Android 10, start() succeeds while another app holds the
                 // microphone, and this recorder only captures silence (#614).
@@ -265,9 +269,9 @@ class HybridSound : HybridSoundSpec() {
                 val recorder = mediaRecorder
                 val silenced = recorder != null && isSilencedByAnotherApp(recorder)
                 if (recorder == null || mediaRecorder !== recorder) {
-                    // stopRecorder() ran during the check; it already released
-                    // this recorder and resolved with its file.
-                    promise.resolve(Uri.fromFile(File(filePath)).toString())
+                    // stopRecorder() ran during the check and already released
+                    // this recorder, so this start did not hand over a recording.
+                    promise.reject(Exception(RECORDING_STOPPED_BEFORE_START_MESSAGE))
                     return@launch
                 }
                 if (silenced) {
@@ -280,7 +284,7 @@ class HybridSound : HybridSoundSpec() {
                     return@launch
                 }
 
-                recordStartTime = System.currentTimeMillis()
+                recordStartTime = startedAt
                 pausedRecordTime = 0L
 
                 // Start timer on main thread
