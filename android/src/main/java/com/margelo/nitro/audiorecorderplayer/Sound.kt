@@ -30,6 +30,10 @@ class HybridSound : HybridSoundSpec() {
     private var currentRecordingPath: String? = null
     private val recorderLock = Any()
 
+    // Stops made while another stop is finishing its recorder; they settle with
+    // that stop's result. Non-null only while a stop is in flight.
+    private var inFlightStopWaiters: MutableList<Promise<String>>? = null
+
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingUri: String? = null
@@ -368,13 +372,31 @@ class HybridSound : HybridSoundSpec() {
         CoroutineScope(Dispatchers.IO).launch {
             // Take the recorder and its path in one step, so a startRecorder()
             // still checking this recorder cannot clear either one under us.
+            val waiters = mutableListOf<Promise<String>>()
             val (recorder, path) = synchronized(recorderLock) {
                 val taken = mediaRecorder to currentRecordingPath
                 if (taken.first != null) {
                     mediaRecorder = null
                     currentRecordingPath = null
+                    inFlightStopWaiters = waiters
+                } else {
+                    // A stop is still finishing; share its result (#789, #693).
+                    inFlightStopWaiters?.let {
+                        it.add(promise)
+                        return@launch
+                    }
                 }
                 taken
+            }
+            // Settles this stop and every stop that waited on it.
+            fun settle(uri: String?, error: Exception?) {
+                val joined = synchronized(recorderLock) {
+                    if (inFlightStopWaiters === waiters) inFlightStopWaiters = null
+                    waiters.toList()
+                }
+                for (p in listOf(promise) + joined) {
+                    if (uri != null) p.resolve(uri) else p.reject(error!!)
+                }
             }
             try {
                 if (recorder == null) {
@@ -406,8 +428,8 @@ class HybridSound : HybridSoundSpec() {
                 path?.let {
                     val fileUri = Uri.fromFile(File(it)).toString()
                     lastRecordingUri = fileUri
-                    promise.resolve(fileUri)
-                } ?: promise.reject(Exception("Recorder not started or path is unavailable."))
+                    settle(fileUri, null)
+                } ?: settle(null, Exception("Recorder not started or path is unavailable."))
             } catch (e: Exception) {
                 recorder?.release()
 
@@ -416,7 +438,7 @@ class HybridSound : HybridSoundSpec() {
                 lastMeteringUpdateTime = 0L
                 lastMeteringValue = SILENCE_THRESHOLD_DB
 
-                promise.reject(e)
+                settle(null, e)
             }
         }
 
