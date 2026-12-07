@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import type {
   Sound as SoundType,
   PlayBackType,
@@ -113,7 +114,17 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
   // Controls (wrap to update local state eagerly when appropriate)
   const startRecorder = useCallback<SoundType['startRecorder']>(
     async (...args) => {
-      const res = await ensureSoundActivation(soundRef).startRecorder(...args);
+      let res: string;
+      try {
+        res = await ensureSoundActivation(soundRef).startRecorder(...args);
+      } catch (e) {
+        // Android stops the recording a new start replaces before that start
+        // can fail; iOS keeps it, so its state stays as it was.
+        if (Platform.OS === 'android') {
+          setState((s) => ({ ...s, isRecording: false }));
+        }
+        throw e;
+      }
       setState((s) => ({ ...s, isRecording: true }));
       return res;
     },
