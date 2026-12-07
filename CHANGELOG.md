@@ -1,5 +1,23 @@
 # Changelogs
 
+## [0.2.25] — 2026-12-07
+
+
+### 🐛 Bug Fixes
+
+- reject startRecorder when another app silences the mic ([#895](https://github.com/hyochan/react-native-nitro-sound/pull/895))
+
+### 📦 Dependency Updates
+
+8 dependency bump(s) — see the [full diff](https://github.com/hyochan/react-native-nitro-sound/compare/0.2.24...0.2.25) for details.
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.24...0.2.25
+
+---
+
+
 ## [0.2.24] — 2026-12-01
 
 
