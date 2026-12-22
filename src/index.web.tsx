@@ -9,11 +9,24 @@ import { setSoundFactory } from './utils/sound';
 
 export * from './specs/Sound.nitro';
 
+// One recording owns its recorder, microphone stream and captured data.
+type RecordingSession = {
+  recorder: MediaRecorder;
+  stream: MediaStream;
+  chunks: Blob[];
+};
+
+const releaseStream = (stream: MediaStream): void => {
+  stream.getTracks().forEach((track) => track.stop());
+};
+
 class SoundWebImpl implements SoundType {
-  private mediaRecorder: MediaRecorder | null = null;
+  private recording: RecordingSession | null = null;
+  // Changes on every start and on dispose, so a late microphone grant can tell
+  // that its request is no longer wanted.
+  private recordingRequest: number = 0;
   private audioContext: AudioContext | null = null;
   private audio: HTMLAudioElement | null = null;
-  private recordedChunks: Blob[] = [];
   private recordingStartTime: number = 0;
   private actualRecordedDuration: number = 0;
   private recordBackListener: ((recordingMeta: RecordBackType) => void) | null =
@@ -27,7 +40,6 @@ class SoundWebImpl implements SoundType {
   private subscriptionDuration: number = 10; // Default 10ms for faster updates
   private currentVolume: number = 1.0;
   private recordingUrl: string | null = null;
-  private mediaStream: MediaStream | null = null;
 
   // Recording methods
   async startRecorder(
@@ -35,9 +47,12 @@ class SoundWebImpl implements SoundType {
     audioSets?: AudioSet,
     meteringEnabled?: boolean
   ): Promise<string> {
+    const request = ++this.recordingRequest;
+    let stream: MediaStream | null = null;
+
     try {
       // Get user media
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: audioSets?.AudioChannels || 1,
           sampleRate: audioSets?.AudioSamplingRate || 44100,
@@ -45,6 +60,10 @@ class SoundWebImpl implements SoundType {
           noiseSuppression: true,
         },
       });
+
+      if (request !== this.recordingRequest) {
+        throw new Error('Recording was cancelled');
+      }
 
       // Setup audio context for metering
       if (meteringEnabled && !this.audioContext) {
@@ -57,20 +76,21 @@ class SoundWebImpl implements SoundType {
         audioBitsPerSecond: audioSets?.AudioEncodingBitRate || 128000,
       };
 
-      this.mediaRecorder = new MediaRecorder(stream, options);
-      this.recordedChunks = [];
+      const recorder = new MediaRecorder(stream, options);
+      const chunks: Blob[] = [];
 
-      this.mediaRecorder.ondataavailable = (event) => {
+      recorder.ondataavailable = (event) => {
         if (event.data.size > 0) {
-          this.recordedChunks.push(event.data);
+          chunks.push(event.data);
         }
       };
 
-      // Store stream reference for cleanup
-      this.mediaStream = stream;
-
       // Start recording with timeslice to get more accurate chunks
-      this.mediaRecorder.start(100); // Capture data every 100ms
+      recorder.start(100); // Capture data every 100ms
+
+      // The new recording replaces any recording still in progress
+      this.discardRecording();
+      this.recording = { recorder, stream, chunks };
       this.recordingStartTime = Date.now();
 
       // Start progress updates
@@ -79,14 +99,18 @@ class SoundWebImpl implements SoundType {
       // Return a placeholder until recording is stopped
       return 'recording_in_progress';
     } catch (error) {
-      console.error('Failed to start recording:', error);
+      if (stream) releaseStream(stream);
+      // A cancelled request is expected, so only report real failures
+      if (request === this.recordingRequest) {
+        console.error('Failed to start recording:', error);
+      }
       throw new Error(`Failed to start recording: ${error}`);
     }
   }
 
   async pauseRecorder(): Promise<string> {
-    if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
-      this.mediaRecorder.pause();
+    if (this.recording?.recorder.state === 'recording') {
+      this.recording.recorder.pause();
       this.stopRecordingProgress();
       return 'paused';
     }
@@ -94,8 +118,8 @@ class SoundWebImpl implements SoundType {
   }
 
   async resumeRecorder(): Promise<string> {
-    if (this.mediaRecorder && this.mediaRecorder.state === 'paused') {
-      this.mediaRecorder.resume();
+    if (this.recording?.recorder.state === 'paused') {
+      this.recording.recorder.resume();
       this.startRecordingProgress(false);
       return 'resumed';
     }
@@ -103,34 +127,34 @@ class SoundWebImpl implements SoundType {
   }
 
   async stopRecorder(): Promise<string> {
-    if (this.mediaRecorder) {
+    const session = this.recording;
+    if (session) {
+      const { recorder, stream, chunks } = session;
+      // Detach first, so a recording started while this one is stopping keeps
+      // its own recorder and stream
+      this.recording = null;
+      this.stopRecordingProgress();
+
+      // Calculate actual duration before stopping
+      this.actualRecordedDuration = Date.now() - this.recordingStartTime;
+
       return new Promise((resolve) => {
-        const mimeType = this.mediaRecorder!.mimeType || 'audio/webm';
-
-        // Calculate actual duration before stopping
-        this.actualRecordedDuration = Date.now() - this.recordingStartTime;
-
-        this.mediaRecorder!.onstop = () => {
-          const blob = new Blob(this.recordedChunks, {
-            type: mimeType,
-          });
-          const url = URL.createObjectURL(blob);
+        const finish = () => {
+          const url = URL.createObjectURL(
+            new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
+          );
           this.recordingUrl = url;
-
-          // Clean up the stream
-          if (this.mediaStream) {
-            this.mediaStream.getTracks().forEach((track) => track.stop());
-            this.mediaStream = null;
-          }
-
-          // Clean up media recorder
-          this.mediaRecorder = null;
-
+          releaseStream(stream);
           resolve(url);
         };
 
-        this.mediaRecorder!.stop();
-        this.stopRecordingProgress();
+        if (recorder.state === 'inactive') {
+          // The browser already ended it, for example when the mic was removed
+          finish();
+        } else {
+          recorder.onstop = finish;
+          recorder.stop();
+        }
       });
     }
     throw new Error('No active recording to stop');
@@ -167,25 +191,33 @@ class SoundWebImpl implements SoundType {
         }
       }
 
-      // Create or replace audio element for a (new or same) source
-      this.audio = new Audio();
-      this.audio.volume = this.currentVolume;
       if (!requestedUrl) throw new Error('No audio URI provided');
-      this.audio.src = requestedUrl;
+
+      // Stop the audio being replaced, since stopPlayer can no longer reach it
+      if (this.audio) {
+        this.audio.onended = null;
+        this.audio.pause();
+      }
+
+      // Create or replace audio element for a (new or same) source
+      const audio = new Audio();
+      this.audio = audio;
+      audio.volume = this.currentVolume;
+      audio.src = requestedUrl;
 
       // Add ended event listener
-      this.audio.onended = () => {
+      audio.onended = () => {
         this.stopPlaybackProgress();
 
         const finalDuration =
           this.actualRecordedDuration > 0
             ? this.actualRecordedDuration
-            : this.audio!.duration * 1000;
+            : audio.duration * 1000;
 
         if (this.playBackListener) {
           // Send final update with exact duration
           this.playBackListener({
-            isMuted: this.audio!.muted,
+            isMuted: audio.muted,
             duration: finalDuration,
             currentPosition: finalDuration,
           });
@@ -200,7 +232,7 @@ class SoundWebImpl implements SoundType {
         }
       };
 
-      await this.audio.play();
+      await audio.play();
       this.startPlaybackProgress();
 
       return requestedUrl;
@@ -340,7 +372,7 @@ class SoundWebImpl implements SoundType {
     this.recordingInterval = setInterval(() => {
       if (
         this.recordBackListener &&
-        this.mediaRecorder?.state === 'recording'
+        this.recording?.recorder.state === 'recording'
       ) {
         const currentPosition = performance.now() - startTime;
 
@@ -355,6 +387,16 @@ class SoundWebImpl implements SoundType {
         });
       }
     }, this.subscriptionDuration);
+  }
+
+  private discardRecording(): void {
+    if (!this.recording) return;
+    const { recorder, stream } = this.recording;
+    this.recording = null;
+    this.stopRecordingProgress();
+    recorder.ondataavailable = null;
+    if (recorder.state !== 'inactive') recorder.stop();
+    releaseStream(stream);
   }
 
   private stopRecordingProgress(): void {
@@ -434,7 +476,8 @@ class SoundWebImpl implements SoundType {
   }
 
   dispose(): void {
-    this.stopRecorder().catch(() => {});
+    this.recordingRequest++;
+    this.discardRecording();
     this.stopPlayer().catch(() => {});
     this.removeRecordBackListener();
     this.removePlayBackListener();
