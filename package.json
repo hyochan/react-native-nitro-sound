@@ -9,9 +9,8 @@
     ".": {
       "source": "./src/index.tsx",
       "types": "./lib/typescript/src/index.d.ts",
-      "default": "./lib/module/index.js",
-      "react-native": "./src/index.tsx",
-      "browser": "./lib/module/index.web.js"
+      "browser": "./lib/module/index.web.js",
+      "default": "./lib/module/index.js"
     },
     "./app.plugin.js": "./app.plugin.js",
     "./package.json": "./package.json"

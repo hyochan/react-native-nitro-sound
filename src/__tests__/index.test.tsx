@@ -55,6 +55,18 @@ describe('native entry point', () => {
     expect(mockCreateHybridObject).toHaveBeenCalledTimes(1);
   });
 
+  it('backs the hooks with the native HybridObject', async () => {
+    mockCreateHybridObject.mockReturnValue(createNativeSoundMock());
+
+    require('../index');
+    const { ensureSoundActivation } =
+      require('../utils/sound') as typeof import('../utils/sound');
+    const sound = ensureSoundActivation({ current: null });
+
+    await expect(sound.startPlayer()).resolves.toBe('bound');
+    expect(mockCreateHybridObject).toHaveBeenCalledWith('Sound');
+  });
+
   it('preserves the native creation error as context', () => {
     const consoleError = jest
       .spyOn(console, 'error')

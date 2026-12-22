@@ -5,6 +5,7 @@ import type {
   PlayBackType,
   PlaybackEndType,
 } from './specs/Sound.nitro';
+import { setSoundFactory } from './utils/sound';
 
 export * from './specs/Sound.nitro';
 
@@ -447,6 +448,8 @@ class SoundWebImpl implements SoundType {
 export function createSound(): SoundType {
   return new SoundWebImpl();
 }
+
+setSoundFactory(createSound);
 
 // Backward-compatible singleton (legacy API)
 let _singleton: SoundType | null = null;

@@ -4,7 +4,9 @@ jest.mock('react-native-nitro-modules', () => ({
   },
 }));
 
+import { NitroModules } from 'react-native-nitro-modules';
 import { createSound } from '../index.web';
+import { ensureSoundActivation } from '../utils/sound';
 
 type RecorderEvent = { data: Blob };
 
@@ -163,5 +165,19 @@ describe('web entry point', () => {
     expect(first.name).toBe('Sound');
     expect(first.equals(first)).toBe(true);
     expect(first.equals(second)).toBe(false);
+  });
+});
+
+describe('web hooks', () => {
+  it('create the web implementation instead of the Nitro HybridObject', () => {
+    const ref: { current: ReturnType<typeof createSound> | null } = {
+      current: null,
+    };
+
+    const sound = ensureSoundActivation(ref);
+
+    expect(sound.constructor).toBe(createSound().constructor);
+    expect(ref.current).toBe(sound);
+    expect(NitroModules.createHybridObject).not.toHaveBeenCalled();
   });
 });
