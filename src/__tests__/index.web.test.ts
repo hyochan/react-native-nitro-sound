@@ -235,7 +235,7 @@ describe('web entry point', () => {
       expect(second.stop).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps a new recording when an earlier stop finishes late', async () => {
+    it('reports a late stop before the recording that follows it', async () => {
       const first = createStream();
       const second = createStream();
       getUserMedia()
@@ -250,12 +250,24 @@ describe('web entry point', () => {
         });
       const sound = createSound();
 
-      await sound.startRecorder();
-      const stopped = sound.stopRecorder();
-      await sound.startRecorder();
-      finishStop();
+      // Track state the way the hooks do
+      let isRecording = false;
+      const start = async () => {
+        await sound.startRecorder();
+        isRecording = true;
+      };
+      const end = async () => {
+        await sound.stopRecorder();
+        isRecording = false;
+      };
 
-      await expect(stopped).resolves.toMatch(/^blob:/);
+      await start();
+      const stopped = end();
+      const restarted = start();
+      finishStop();
+      await Promise.all([stopped, restarted]);
+
+      expect(isRecording).toBe(true);
       expect(first.stop).toHaveBeenCalledTimes(1);
       expect(second.stop).not.toHaveBeenCalled();
       await expect(sound.pauseRecorder()).resolves.toBe('paused');
@@ -272,6 +284,7 @@ describe('web entry point', () => {
     expect(MockAudio.instances).toHaveLength(2);
     expect(MockAudio.instances[0]!.paused).toBe(true);
     expect(MockAudio.instances[1]!.paused).toBe(false);
+    await sound.stopPlayer();
   });
 
   it('creates independent web instances', () => {

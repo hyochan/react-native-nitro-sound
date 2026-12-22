@@ -25,6 +25,7 @@ class SoundWebImpl implements SoundType {
   // Changes on every start and on dispose, so a late microphone grant can tell
   // that its request is no longer wanted.
   private recordingRequest: number = 0;
+  private pendingStop: Promise<void> | null = null;
   private audioContext: AudioContext | null = null;
   private audio: HTMLAudioElement | null = null;
   private recordingStartTime: number = 0;
@@ -60,6 +61,10 @@ class SoundWebImpl implements SoundType {
           noiseSuppression: true,
         },
       });
+
+      // Report the previous stop first, so callers that track state from these
+      // results do not mark the new recording as stopped
+      if (this.pendingStop) await this.pendingStop;
 
       if (request !== this.recordingRequest) {
         throw new Error('Recording was cancelled');
@@ -130,13 +135,16 @@ class SoundWebImpl implements SoundType {
     const session = this.recording;
     if (session) {
       const { recorder, stream, chunks } = session;
-      // Detach first, so a recording started while this one is stopping keeps
-      // its own recorder and stream
       this.recording = null;
       this.stopRecordingProgress();
 
       // Calculate actual duration before stopping
       this.actualRecordedDuration = Date.now() - this.recordingStartTime;
+
+      let markStopped = () => {};
+      this.pendingStop = new Promise((resolve) => {
+        markStopped = resolve;
+      });
 
       return new Promise((resolve) => {
         const finish = () => {
@@ -146,6 +154,11 @@ class SoundWebImpl implements SoundType {
           this.recordingUrl = url;
           releaseStream(stream);
           resolve(url);
+          // Let the caller handle this result before a waiting start continues
+          setTimeout(() => {
+            this.pendingStop = null;
+            markStopped();
+          }, 0);
         };
 
         if (recorder.state === 'inactive') {
