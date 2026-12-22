@@ -397,10 +397,8 @@ class HybridSound : HybridSoundSpec() {
                 // was already stopped resolves with the same URI as the first
                 // one, so a double-tapped stop button cannot hand the caller a
                 // sentinel string where it expects a file path (#789, #693).
-                handler.post {
-                    stopRecordTimer()
-                }
-                promise.resolve(lastRecordingUri ?: "recorder already stopped")
+                val uri = lastRecordingUri ?: "recorder already stopped"
+                endRecordTimer { promise.resolve(uri) }
                 return@execute
             }
             mediaRecorder = null
@@ -417,15 +415,15 @@ class HybridSound : HybridSoundSpec() {
                 lastMeteringUpdateTime = 0L
                 lastMeteringValue = SILENCE_THRESHOLD_DB
 
-                handler.post {
-                    stopRecordTimer()
+                val fileUri = path?.let { Uri.fromFile(File(it)).toString() }
+                if (fileUri != null) lastRecordingUri = fileUri
+                endRecordTimer {
+                    if (fileUri != null) {
+                        promise.resolve(fileUri)
+                    } else {
+                        promise.reject(Exception("Recorder not started or path is unavailable."))
+                    }
                 }
-
-                path?.let {
-                    val fileUri = Uri.fromFile(File(it)).toString()
-                    lastRecordingUri = fileUri
-                    promise.resolve(fileUri)
-                } ?: promise.reject(Exception("Recorder not started or path is unavailable."))
             } catch (e: Exception) {
                 recorder.release()
 
@@ -434,11 +432,7 @@ class HybridSound : HybridSoundSpec() {
                 lastMeteringUpdateTime = 0L
                 lastMeteringValue = SILENCE_THRESHOLD_DB
 
-                handler.post {
-                    stopRecordTimer()
-                }
-
-                promise.reject(e)
+                endRecordTimer { promise.reject(e) }
             }
         }
 
@@ -936,6 +930,16 @@ class HybridSound : HybridSoundSpec() {
     private fun stopRecordTimer() {
         recordTimer?.cancel()
         recordTimer = null
+    }
+
+    // Record events are sent from the main thread, so settling a stop there,
+    // after the timer is gone, keeps an isRecording = true event from reaching
+    // the listener after stopRecorder() has resolved.
+    private fun endRecordTimer(settle: () -> Unit) {
+        handler.post {
+            stopRecordTimer()
+            settle()
+        }
     }
 
     private fun releaseMediaPlayer(player: MediaPlayer) {
