@@ -1,5 +1,6 @@
 import { NitroModules } from 'react-native-nitro-modules';
 import type { Sound as SoundType } from './specs/Sound.nitro';
+import { setSoundFactory } from './utils/sound';
 
 export * from './specs/Sound.nitro';
 
@@ -26,6 +27,8 @@ export function createSound(): SoundType {
     throw new Error(`Failed to create Sound HybridObject: ${error}`);
   }
 }
+
+setSoundFactory(createSound);
 
 // Backward-compatible singleton (legacy API)
 let _singleton: SoundType | null = null;
