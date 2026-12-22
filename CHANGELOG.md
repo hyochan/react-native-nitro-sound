@@ -1,5 +1,24 @@
 # Changelogs
 
+## [0.2.26] — 2026-12-22
+
+
+### 🐛 Bug Fixes
+
+- resolve the web entry in package exports ([#899](https://github.com/hyochan/react-native-nitro-sound/pull/899))
+- stop record events before stopRecorder resolves ([#901](https://github.com/hyochan/react-native-nitro-sound/pull/901))
+
+### 📦 Dependency Updates
+
+3 dependency bump(s) — see the [full diff](https://github.com/hyochan/react-native-nitro-sound/compare/0.2.25...0.2.26) for details.
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.25...0.2.26
+
+---
+
+
 ## [0.2.25] — 2026-12-07
 
 
