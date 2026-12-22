@@ -32,7 +32,7 @@ regenerated before native builds or publication.
 - Node baseline: `.nvmrc` `22.23.5`; package engines `>=22.21.0`
 - React Native Nitro Modules: development `0.37.2`, peer `>=0.37.2`
 - Nitrogen: `0.37.2`
-- Example React Native: `0.88.1`, React `19.3.0`; Expo `58.1.0`
+- Example React Native: `0.88.2`, React `19.3.0`; Expo `58.1.4`
 - iOS minimum: `15.1`; Android minimum: `24`
 - Xcode minimum: `26.0`; iOS CI: macOS `15` with Xcode `26.3`
 - Native toolchain: CocoaPods `1.17.0`; library compile/target SDK `36` and

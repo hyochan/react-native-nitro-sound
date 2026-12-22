@@ -43,7 +43,7 @@
 
 ### Requirements
 
-- React Native: >= 0.79 (0.88.1 is the repository's verified baseline)
+- React Native: >= 0.79 (0.88.2 is the repository's verified baseline)
 - react-native-nitro-modules: >= 0.37.2 (peer dependency; the generated bindings are built with Nitrogen 0.37.2)
 - iOS: Deployment Target >= 15.1
   - Xcode >= 26.0 is required to compile the generated Swift/Nitrogen bindings reliably.
@@ -116,7 +116,7 @@ If you're migrating from `react-native-audio-recorder-player` (version 3.x or ea
 
 2. **Align React Native dependencies (recommended)**:
 
-   Replace `0.88` with your app's React Native minor version. Run it without `--write` first and review the proposed changes, including the `react-native` entry (an exact pin such as `0.88.1` can be rewritten to a range), then apply them:
+   Replace `0.88` with your app's React Native minor version. Run it without `--write` first and review the proposed changes, including the `react-native` entry (an exact pin such as `0.88.2` can be rewritten to a range), then apply them:
 
    ```sh
    npx @rnx-kit/align-deps --requirements react-native@0.88
