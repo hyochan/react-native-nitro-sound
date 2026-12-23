@@ -29,6 +29,9 @@ const settle = (promise: Promise<unknown>) =>
     sleep(90000).then(() => 'NEVER SETTLED'),
   ]);
 
+// Above the three settle() limits that one check can wait for in a row.
+const CHECK_LIMIT_MS = 300000;
+
 async function run(log: (line: string) => void) {
   const sounds: ReturnType<typeof createNativeSound>[] = [];
   const createSound = () => {
@@ -39,7 +42,11 @@ async function run(log: (line: string) => void) {
 
   const check = async (name: string, body: () => Promise<string>) => {
     try {
-      log(`${name}: ${await body()}`);
+      const result = await Promise.race([
+        body(),
+        sleep(CHECK_LIMIT_MS).then(() => 'NEVER FINISHED'),
+      ]);
+      log(`${name}: ${result}`);
     } catch (error) {
       log(`${name}: THREW ${firstLine(error)}`);
     } finally {
@@ -177,12 +184,14 @@ async function run(log: (line: string) => void) {
     return `eventsWhilePaused=${eventsWhilePaused}`;
   });
 
-  // pause, start, stop
+  // pause RESOLVED, start RESOLVED, stop RESOLVED
   await check('recorder calls made at once settle in order', async () => {
     const sound = createSound();
     const order: string[] = [];
     const track = (name: string, promise: Promise<unknown>) =>
-      settle(promise).then(() => order.push(name));
+      settle(promise).then((result) =>
+        order.push(`${name} ${result.replace(/^(RESOLVED).*/, '$1')}`)
+      );
     await sound.startRecorder();
     await sleep(500);
     const calls = [

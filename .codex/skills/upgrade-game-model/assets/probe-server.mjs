@@ -38,10 +38,10 @@ const createWav = () => {
 };
 const wav = createWav();
 
-const sendAudio = (request, response) => {
+const sendAudio = (request, response, caching = 'max-age=600') => {
   response.setHeader('Content-Type', 'audio/wav');
   response.setHeader('Accept-Ranges', 'bytes');
-  response.setHeader('Cache-Control', 'max-age=600');
+  response.setHeader('Cache-Control', caching);
   const range = /bytes=(\d+)-(\d*)/.exec(request.headers.range ?? '');
   if (!range) {
     response.end(wav);
@@ -69,7 +69,8 @@ http
         response.statusCode = 403;
         response.end('forbidden');
       } else if (request.url === '/slow.wav') {
-        setTimeout(() => sendAudio(request, response), 1500);
+        // Never cached, so a repeated probe still waits for it.
+        setTimeout(() => sendAudio(request, response, 'no-store'), 1500);
       } else {
         sendAudio(request, response);
       }
