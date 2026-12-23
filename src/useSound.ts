@@ -147,17 +147,16 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
   }, [getSound, settle]);
 
   const stopRecorder = useCallback<SoundType['stopRecorder']>(async () => {
-    const res = await settle(getSound().stopRecorder(), () =>
-      setState((s) => ({ ...s, isRecording: false }))
-    );
-    // Inform consumer that recording ended
-    optionsRef.current.onRecord?.({
-      isRecording: false,
-      currentPosition: 0,
-      recordSecs: 0,
-      ended: true,
+    return settle(getSound().stopRecorder(), () => {
+      setState((s) => ({ ...s, isRecording: false }));
+      // Inform consumer that recording ended
+      optionsRef.current.onRecord?.({
+        isRecording: false,
+        currentPosition: 0,
+        recordSecs: 0,
+        ended: true,
+      });
     });
-    return res;
   }, [getSound, optionsRef, settle]);
 
   const startPlayer = useCallback<SoundType['startPlayer']>(

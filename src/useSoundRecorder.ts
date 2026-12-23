@@ -1,6 +1,10 @@
 import { useCallback, useMemo } from 'react';
 import type { Sound as SoundType, RecordBackType } from './specs/Sound.nitro';
-import { useLatest, useSoundInstance } from './utils/useSoundInstance';
+import {
+  useDisposeGuard,
+  useLatest,
+  useSoundInstance,
+} from './utils/useSoundInstance';
 
 export type UseSoundRecorderOptions = {
   subscriptionDuration?: number; // seconds
@@ -44,12 +48,22 @@ export function useSoundRecorder(
     target.removeRecordBackListener();
   }, []);
 
-  const { sound, getSound, dispose } = useSoundInstance({
+  const {
+    sound,
+    getSound,
+    dispose: disposeSound,
+  } = useSoundInstance({
     subscriptionDuration,
     autoDispose,
     addListeners,
     removeListeners,
   });
+
+  const { settle, invalidate } = useDisposeGuard();
+  const dispose = useCallback(() => {
+    invalidate();
+    disposeSound();
+  }, [disposeSound, invalidate]);
 
   // Controls
   const startRecorder = useCallback<SoundType['startRecorder']>(
@@ -65,15 +79,15 @@ export function useSoundRecorder(
     [getSound]
   );
   const stopRecorder = useCallback<SoundType['stopRecorder']>(async () => {
-    const res = await getSound().stopRecorder();
-    optionsRef.current.onRecord?.({
-      isRecording: false,
-      currentPosition: 0,
-      recordSecs: 0,
-      ended: true,
-    });
-    return res;
-  }, [getSound, optionsRef]);
+    return settle(getSound().stopRecorder(), () =>
+      optionsRef.current.onRecord?.({
+        isRecording: false,
+        currentPosition: 0,
+        recordSecs: 0,
+        ended: true,
+      })
+    );
+  }, [getSound, optionsRef, settle]);
 
   const mmss = useCallback<SoundType['mmss']>(
     (secs) => getSound().mmss(secs),

@@ -239,6 +239,32 @@ describe('hooks', () => {
     expect(result.current.state.isPlaying).toBe(false);
   });
 
+  it.each([
+    ['useSound', useSound],
+    ['useSoundRecorder', useSoundRecorder],
+  ])('%s reports a stop only before dispose()', async (_name, hook) => {
+    const onRecord = jest.fn();
+    const { result } = renderHook(
+      hook as (options: UseSoundOptions) => {
+        stopRecorder: SoundType['stopRecorder'];
+        dispose: () => void;
+      },
+      { onRecord }
+    );
+
+    await act(async () => {
+      await result.current.stopRecorder();
+    });
+    expect(onRecord).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      const stopped = result.current.stopRecorder();
+      result.current.dispose();
+      await expect(stopped).resolves.toBe('file:///recording.m4a');
+    });
+    expect(onRecord).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes the live instance under Strict Mode', async () => {
     const { result } = renderHook(useSound, {}, true);
     const live = latest();
