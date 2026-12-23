@@ -99,8 +99,10 @@ described above.
    8081 and 8099, start the emulator with `-no-audio` when host audio makes it hang, and
    run `adb shell settings put global hide_error_dialogs 1` on it, so a system
    "isn't responding" dialog cannot cover the app during the regression flow.
-3. Copy the probe over `example/src/App.tsx`, start Metro, launch the app, and
-   compare the log with the expectations written beside each check.
+3. Copy the probe over `example/src/App.tsx`, start Metro, grant the microphone
+   permission, and launch the app. Grant it again when the regression flow ran
+   before, because its cleanup resets the app. Compare the log with the
+   expectations written beside each check.
 4. Add a check for every new native finding, and run it against the old native
    code too.
 5. Delete the recordings after every run, also an interrupted one, by
