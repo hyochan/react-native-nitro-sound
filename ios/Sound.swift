@@ -1691,6 +1691,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             if release {
                 HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
             }
+            // The app may keep the disposed object, which would otherwise keep
+            // everything its listeners capture.
+            self.recordBackListener = nil
+            self.playBackListener = nil
+            self.playbackEndListener = nil
         }
     }
 
