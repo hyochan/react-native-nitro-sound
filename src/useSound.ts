@@ -63,8 +63,9 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
 
   // Forward native events to user callbacks instead of updating React state
   const addListeners = useCallback(
-    (target: SoundType) => {
+    (target: SoundType, isCurrent: () => boolean) => {
       target.addRecordBackListener((e: RecordBackType) => {
+        if (!isCurrent()) return;
         optionsRef.current.onRecord?.({ ...e, ended: e.isRecording === false });
         // Native reports a recording that ended without stopRecorder(), such as
         // one a failed replacement start already stopped on Android.
@@ -74,6 +75,7 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
       });
 
       target.addPlayBackListener((e: PlayBackType) => {
+        if (!isCurrent()) return;
         const ended = e.duration > 0 && e.currentPosition >= e.duration;
         optionsRef.current.onPlayback?.({ ...e, ended });
         // Only flip the coarse flag, to reflect the end without spamming renders
@@ -83,6 +85,7 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
       });
 
       target.addPlaybackEndListener((e) => {
+        if (!isCurrent()) return;
         optionsRef.current.onPlayback?.({
           duration: e.duration,
           currentPosition: e.currentPosition,

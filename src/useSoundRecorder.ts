@@ -31,8 +31,9 @@ export function useSoundRecorder(
 
   // Wire native record listener to user callback
   const addListeners = useCallback(
-    (target: SoundType) => {
+    (target: SoundType, isCurrent: () => boolean) => {
       target.addRecordBackListener((e: RecordBackType) => {
+        if (!isCurrent()) return;
         optionsRef.current.onRecord?.({ ...e, ended: e.isRecording === false });
       });
     },

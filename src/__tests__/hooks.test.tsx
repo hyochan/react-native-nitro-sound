@@ -200,7 +200,13 @@ describe('hooks', () => {
     expect(result.current.state.isRecording).toBe(true);
     expect(result.current.state.isPlaying ?? true).toBe(true);
 
-    act(() => result.current.dispose());
+    // Events that were already on their way when dispose() ran
+    const { record, playback } = latest();
+    act(() => {
+      result.current.dispose();
+      record?.({ isRecording: true, currentPosition: 20 });
+      playback?.({ duration: 100, currentPosition: 20 });
+    });
 
     expect(result.current.state.isRecording).toBe(false);
     expect(result.current.state.isPlaying ?? false).toBe(false);

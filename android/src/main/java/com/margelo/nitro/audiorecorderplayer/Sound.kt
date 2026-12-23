@@ -893,6 +893,11 @@ class HybridSound : HybridSoundSpec() {
     // Called from JS dispose(). Stops everything this instance runs, so a
     // recording or playback does not outlive the object that controls it.
     override fun dispose() {
+        // First, so no event of the work ended below follows dispose().
+        removeRecordBackListener()
+        removePlayBackListener()
+        removePlaybackEndListener()
+
         val player: MediaPlayer?
         val preparingPlayer: MediaPlayer?
         val cancelPendingStart: (() -> Unit)?
@@ -921,11 +926,7 @@ class HybridSound : HybridSoundSpec() {
                 runCatching { recorder.stop() }
                 recorder.release()
             }
-            endRecordTimer {
-                recordBackListener = null
-                playBackListener = null
-                playbackEndListener = null
-            }
+            endRecordTimer {}
         }
 
         super.dispose()

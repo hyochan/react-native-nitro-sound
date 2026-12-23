@@ -43,8 +43,9 @@ export type UseSoundInstanceOptions = {
   subscriptionDuration?: number;
   autoDispose: boolean;
   // Both must be stable: they run when an instance is created or dropped, not
-  // on every render.
-  addListeners: (sound: SoundType) => void;
+  // on every render. An event can already be on its way when dispose() runs, so
+  // the listeners must ignore it once isCurrent() is false.
+  addListeners: (sound: SoundType, isCurrent: () => boolean) => void;
   removeListeners: (sound: SoundType) => void;
 };
 
@@ -74,7 +75,7 @@ export function useSoundInstance({
       if (subscriptionDurationRef.current != null) {
         next.setSubscriptionDuration(subscriptionDurationRef.current);
       }
-      addListeners(next);
+      addListeners(next, () => soundRef.current === next);
     },
     [addListeners, subscriptionDurationRef]
   );
