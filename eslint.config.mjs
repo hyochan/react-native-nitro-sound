@@ -37,6 +37,7 @@ export default defineConfig([
       'node_modules/',
       'lib/',
       'nitrogen/',
+      'plugin/build/',
       'example/dist/',
       'example/android/',
       'example/ios/',

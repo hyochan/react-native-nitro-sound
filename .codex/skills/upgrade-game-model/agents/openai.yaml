@@ -1,0 +1,4 @@
+interface:
+  display_name: 'Upgrade Game Model'
+  short_description: 'Review and improve the whole repository after a new model ships'
+  default_prompt: 'Use $upgrade-game-model to re-read the whole repository, prove and fix every defect, refresh dependencies, docs, and workflows, and merge the result.'

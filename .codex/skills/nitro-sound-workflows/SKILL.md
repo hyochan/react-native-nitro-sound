@@ -40,6 +40,8 @@ Read and follow the matching command file:
   gate, and merge: `$loop-review`
 - Land a minor docs, release-note, agent-workflow, or housekeeping change on
   `main` without a PR: `$loop-review-self`
+- Review and improve the whole repository after a new model ships:
+  `$upgrade-game-model`
 
 Use `$ios-audio-e2e` or `$android-audio-e2e` when the request targets one
 native platform. Use `$simulator-audio-e2e` for repeatable virtual-device audio

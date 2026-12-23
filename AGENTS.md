@@ -32,7 +32,7 @@
 ## Commit & Pull Request Guidelines
 
 - Conventional Commits enforced via commitlint (e.g., `feat: add playback speed`).
-- Hooks (lefthook): pre-commit runs `eslint` and `tsc`; commit message is linted.
+- Hooks (husky): pre-commit runs `eslint --fix` on staged files and `tsc`; the commit message is linted.
 - PRs: include a clear description, linked issues, platform impact, and updated docs (e.g., `README.md`, `docs/FAQ.md`, release notes). If native changes, verify on both iOS and Android; update the `example/` app if behavior changes.
 - Exception: documentation, agent-workflow, and housekeeping changes whose every path is in the qualifying scope of `$loop-review-self` may land directly on `main` through that skill. Product code, native code, Nitro specs and generated bindings, and `package.json` always go through a PR.
 
@@ -52,5 +52,6 @@
 - Use `$review-self` for a final independent pass and `$generate-doc` whenever public exports, Nitro specs, platform behavior, compatibility, or releases change.
 - Use `$loop-review` to take a change from the latest `main` through `$review-self`, a PR reviewed until its exact head is clean, the audio regression gate, and a squash merge. It releases only when a release is also requested.
 - Use `$loop-review-self` to land a minor docs, release-note, agent-workflow, or housekeeping change on `main` without a PR: it reviews until two consecutive clean snapshots, runs the path checks, then pushes directly.
+- Use `$upgrade-game-model` when a new Claude model ships: it re-reads the whole repository, proves and fixes every defect, refreshes dependencies, docs, and workflows, and merges the result. It releases only when a release is also requested.
 - Internal workflow-only changes under `.claude/`, `.codex/`, `AGENTS.md`, or `knowledge/_claude-context/` stay local unless the user explicitly requests commit, push, PR, or merge. An explicit `$loop-review-self` invocation counts as that request.
 - Install the repository Codex skills for automatic discovery with `.codex/scripts/install-skills.sh`.

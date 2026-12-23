@@ -48,6 +48,14 @@ permissions:
 
 jobs:
   route:
+    # Anyone can comment on a public repository, so only maintainers' text counts.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      contains(
+        fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+        github.event.comment.author_association ||
+        github.event.issue.author_association
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Extract intent
@@ -62,14 +70,18 @@ jobs:
           WD_NOTES: ${{ inputs.notes }}
         run: |
           set -eu
+          # A random delimiter, so the text cannot end its own output early.
+          delimiter="notes-$(openssl rand -hex 16)"
           body=""
           case "$EVENT_NAME" in
             workflow_dispatch)
-              echo "command=$WD_COMMAND"            >> "$GITHUB_OUTPUT"
-              echo "target=$WD_TARGET"              >> "$GITHUB_OUTPUT"
-              echo "notes<<EOF"                     >> "$GITHUB_OUTPUT"
-              echo "$WD_NOTES"                      >> "$GITHUB_OUTPUT"
-              echo "EOF"                            >> "$GITHUB_OUTPUT"
+              {
+                echo "command=$WD_COMMAND"
+                echo "target=$WD_TARGET"
+                echo "notes<<$delimiter"
+                echo "$WD_NOTES"
+                echo "$delimiter"
+              } >> "$GITHUB_OUTPUT"
               ;;
             issue_comment)
               body="$COMMENT_BODY"
@@ -88,11 +100,13 @@ jobs:
             fi
             cmd=$(echo "$line" | awk '{print $2}')
             rest=$(echo "$line" | cut -d' ' -f3-)
-            echo "command=$cmd"                     >> "$GITHUB_OUTPUT"
-            echo "target=${ISSUE_NUMBER:-}"         >> "$GITHUB_OUTPUT"
-            echo "notes<<EOF"                       >> "$GITHUB_OUTPUT"
-            echo "$rest"                            >> "$GITHUB_OUTPUT"
-            echo "EOF"                              >> "$GITHUB_OUTPUT"
+            {
+              echo "command=$cmd"
+              echo "target=${ISSUE_NUMBER:-}"
+              echo "notes<<$delimiter"
+              echo "$rest"
+              echo "$delimiter"
+            } >> "$GITHUB_OUTPUT"
           fi
 
       - name: Acknowledge on the issue (comment-triggered)
@@ -136,12 +150,16 @@ jobs:
             -F "client_payload[actor]=${{ github.actor }}"
 
       - name: Summary
+        env:
+          CMD:   ${{ steps.intent.outputs.command }}
+          TGT:   ${{ steps.intent.outputs.target }}
+          NOTES: ${{ steps.intent.outputs.notes }}
         run: |
           {
             echo "### AI Dispatch"
             echo ""
             echo "- Event: \`${{ github.event_name }}\`"
-            echo "- Command: \`${{ steps.intent.outputs.command }}\`"
-            echo "- Target: \`${{ steps.intent.outputs.target }}\`"
-            echo "- Notes: ${{ steps.intent.outputs.notes }}"
+            echo "- Command: \`$CMD\`"
+            echo "- Target: \`$TGT\`"
+            echo "- Notes: $NOTES"
           } >> "$GITHUB_STEP_SUMMARY"
