@@ -9,16 +9,43 @@ import { setSoundFactory } from './utils/sound';
 
 export * from './specs/Sound.nitro';
 
+type Meter = {
+  source: MediaStreamAudioSourceNode;
+  analyser: AnalyserNode;
+  samples: Float32Array<ArrayBuffer>;
+};
+
 // One recording owns its recorder, microphone stream and captured data.
 type RecordingSession = {
   recorder: MediaRecorder;
   stream: MediaStream;
   chunks: Blob[];
+  meter: Meter | null;
+  // Time recorded before the latest resume, and when that resume (or the
+  // start) happened. Paused time counts in neither.
+  recordedMs: number;
+  runningSince: number | null;
 };
+
+const SILENCE_DB = -160;
+
+// Browsers report no duration (Infinity) for a recording they just made, so
+// remember it by its blob URL, for any instance that plays it.
+const recordedDurations = new Map<string, number>();
 
 const releaseStream = (stream: MediaStream): void => {
   stream.getTracks().forEach((track) => track.stop());
 };
+
+const releaseSession = ({ stream, meter }: RecordingSession): void => {
+  meter?.source.disconnect();
+  releaseStream(stream);
+};
+
+const getRecordedMs = (session: RecordingSession): number =>
+  session.runningSince === null
+    ? session.recordedMs
+    : session.recordedMs + performance.now() - session.runningSince;
 
 class SoundWebImpl implements SoundType {
   private recording: RecordingSession | null = null;
@@ -28,8 +55,11 @@ class SoundWebImpl implements SoundType {
   private pendingStop: Promise<void> | null = null;
   private audioContext: AudioContext | null = null;
   private audio: HTMLAudioElement | null = null;
-  private recordingStartTime: number = 0;
-  private actualRecordedDuration: number = 0;
+  // Changes on every start and stop, so a start still loading can tell that a
+  // later call replaced it.
+  private playbackRequest: number = 0;
+  // Made here for audio fetched with headers, so revoked here too.
+  private fetchedAudioUrl: string | null = null;
   private recordBackListener: ((recordingMeta: RecordBackType) => void) | null =
     null;
   private playBackListener: ((playbackMeta: PlayBackType) => void) | null =
@@ -70,11 +100,6 @@ class SoundWebImpl implements SoundType {
         throw new Error('Recording was cancelled');
       }
 
-      // Setup audio context for metering
-      if (meteringEnabled && !this.audioContext) {
-        this.audioContext = new AudioContext();
-      }
-
       // Create MediaRecorder
       const options: MediaRecorderOptions = {
         mimeType: this.getMimeType(audioSets),
@@ -95,11 +120,17 @@ class SoundWebImpl implements SoundType {
 
       // The new recording replaces any recording still in progress
       this.discardRecording();
-      this.recording = { recorder, stream, chunks };
-      this.recordingStartTime = Date.now();
+      this.recording = {
+        recorder,
+        stream,
+        chunks,
+        meter: meteringEnabled ? this.createMeter(stream) : null,
+        recordedMs: 0,
+        runningSince: performance.now(),
+      };
 
       // Start progress updates
-      this.startRecordingProgress(meteringEnabled || false);
+      this.startRecordingProgress();
 
       // Return a placeholder until recording is stopped
       return 'recording_in_progress';
@@ -116,6 +147,8 @@ class SoundWebImpl implements SoundType {
   async pauseRecorder(): Promise<string> {
     if (this.recording?.recorder.state === 'recording') {
       this.recording.recorder.pause();
+      this.recording.recordedMs = getRecordedMs(this.recording);
+      this.recording.runningSince = null;
       this.stopRecordingProgress();
       return 'paused';
     }
@@ -125,7 +158,8 @@ class SoundWebImpl implements SoundType {
   async resumeRecorder(): Promise<string> {
     if (this.recording?.recorder.state === 'paused') {
       this.recording.recorder.resume();
-      this.startRecordingProgress(false);
+      this.recording.runningSince = performance.now();
+      this.startRecordingProgress();
       return 'resumed';
     }
     throw new Error('No paused recording to resume');
@@ -134,12 +168,12 @@ class SoundWebImpl implements SoundType {
   async stopRecorder(): Promise<string> {
     const session = this.recording;
     if (session) {
-      const { recorder, stream, chunks } = session;
+      const { recorder, chunks } = session;
       this.recording = null;
       this.stopRecordingProgress();
 
-      // Calculate actual duration before stopping
-      this.actualRecordedDuration = Date.now() - this.recordingStartTime;
+      // Measured before stopping, which takes a moment
+      const recordedMs = getRecordedMs(session);
 
       let markStopped = () => {};
       this.pendingStop = new Promise((resolve) => {
@@ -152,7 +186,8 @@ class SoundWebImpl implements SoundType {
             new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
           );
           this.recordingUrl = url;
-          releaseStream(stream);
+          recordedDurations.set(url, recordedMs);
+          releaseSession(session);
           resolve(url);
           // Let the caller handle this result before a waiting start continues
           setTimeout(() => {
@@ -178,20 +213,24 @@ class SoundWebImpl implements SoundType {
     uri?: string,
     httpHeaders?: Record<string, string>
   ): Promise<string> {
+    const request = ++this.playbackRequest;
+    let fetchedUrl: string | null = null;
+
     try {
       // Determine requested URL to play (remote or last recording)
-      let requestedUrl: string | null = null;
+      let requestedUrl: string | null = uri || this.recordingUrl;
 
-      if (uri) {
-        if (httpHeaders && Object.keys(httpHeaders).length > 0) {
-          const response = await fetch(uri, { headers: httpHeaders });
-          const blob = await response.blob();
-          requestedUrl = URL.createObjectURL(blob);
-        } else {
-          requestedUrl = uri;
+      if (uri && httpHeaders && Object.keys(httpHeaders).length > 0) {
+        const response = await fetch(uri, { headers: httpHeaders });
+        if (!response.ok) {
+          throw new Error(
+            `Server responded with HTTP status ${response.status}`
+          );
         }
-      } else if (this.recordingUrl) {
-        requestedUrl = this.recordingUrl;
+        const blob = await response.blob();
+        this.assertCurrentPlayback(request);
+        fetchedUrl = URL.createObjectURL(blob);
+        requestedUrl = fetchedUrl;
       }
 
       // If we already have an audio element and it's paused on the same source, just resume
@@ -199,6 +238,7 @@ class SoundWebImpl implements SoundType {
         const currentSrc = this.audio.currentSrc || this.audio.src;
         if (!requestedUrl || currentSrc === requestedUrl) {
           await this.audio.play();
+          this.assertCurrentPlayback(request);
           this.startPlaybackProgress();
           return currentSrc || requestedUrl || '';
         }
@@ -207,14 +247,13 @@ class SoundWebImpl implements SoundType {
       if (!requestedUrl) throw new Error('No audio URI provided');
 
       // Stop the audio being replaced, since stopPlayer can no longer reach it
-      if (this.audio) {
-        this.audio.onended = null;
-        this.audio.pause();
-      }
+      this.releaseAudio();
 
       // Create or replace audio element for a (new or same) source
       const audio = new Audio();
       this.audio = audio;
+      this.fetchedAudioUrl = fetchedUrl;
+      fetchedUrl = null;
       audio.volume = this.currentVolume;
       audio.src = requestedUrl;
 
@@ -222,10 +261,7 @@ class SoundWebImpl implements SoundType {
       audio.onended = () => {
         this.stopPlaybackProgress();
 
-        const finalDuration =
-          this.actualRecordedDuration > 0
-            ? this.actualRecordedDuration
-            : audio.duration * 1000;
+        const finalDuration = this.getDurationMs(audio);
 
         if (this.playBackListener) {
           // Send final update with exact duration
@@ -246,25 +282,24 @@ class SoundWebImpl implements SoundType {
       };
 
       await audio.play();
+      this.assertCurrentPlayback(request);
       this.startPlaybackProgress();
 
       return requestedUrl;
     } catch (error) {
+      if (fetchedUrl) URL.revokeObjectURL(fetchedUrl);
+      // A later start or stop is expected, so only report real failures
+      this.assertCurrentPlayback(request);
       console.error('Failed to start playback:', error);
       throw new Error(`Failed to start playback: ${error}`);
     }
   }
 
   async stopPlayer(): Promise<string> {
-    if (this.audio) {
-      this.audio.pause();
-      this.audio.currentTime = 0;
-      this.stopPlaybackProgress();
-      this.audio = null;
-      return 'stopped';
-    }
     // Align with native behavior: be idempotent and resolve even if nothing is playing
+    this.playbackRequest++;
     this.stopPlaybackProgress();
+    this.releaseAudio();
     return 'stopped';
   }
 
@@ -347,12 +382,14 @@ class SoundWebImpl implements SoundType {
 
   // Utility methods
   mmss(secs: number): string {
+    if (!Number.isFinite(secs)) return this.mmss(0);
     const minutes = Math.floor(secs / 60);
     const seconds = Math.floor(secs % 60);
     return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
   }
 
   mmssss(milisecs: number): string {
+    if (!Number.isFinite(milisecs)) return this.mmssss(0);
     const totalSeconds = Math.floor(milisecs / 1000);
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
@@ -375,25 +412,21 @@ class SoundWebImpl implements SoundType {
     return 'audio/wav';
   }
 
-  private startRecordingProgress(meteringEnabled: boolean): void {
+  private startRecordingProgress(): void {
     if (this.recordingInterval) {
       clearInterval(this.recordingInterval);
     }
 
-    const startTime = performance.now();
-
     this.recordingInterval = setInterval(() => {
-      if (
-        this.recordBackListener &&
-        this.recording?.recorder.state === 'recording'
-      ) {
-        const currentPosition = performance.now() - startTime;
+      const session = this.recording;
+      if (this.recordBackListener && session?.recorder.state === 'recording') {
+        const currentPosition = getRecordedMs(session);
 
         this.recordBackListener({
           isRecording: true,
           currentPosition,
-          currentMetering: meteringEnabled
-            ? this.getCurrentMetering()
+          currentMetering: session.meter
+            ? this.getCurrentMetering(session.meter)
             : undefined,
           // Keep consistent with native (ms)
           recordSecs: currentPosition,
@@ -404,12 +437,13 @@ class SoundWebImpl implements SoundType {
 
   private discardRecording(): void {
     if (!this.recording) return;
-    const { recorder, stream } = this.recording;
+    const session = this.recording;
+    const { recorder } = session;
     this.recording = null;
     this.stopRecordingProgress();
     recorder.ondataavailable = null;
     if (recorder.state !== 'inactive') recorder.stop();
-    releaseStream(stream);
+    releaseSession(session);
   }
 
   private stopRecordingProgress(): void {
@@ -426,16 +460,12 @@ class SoundWebImpl implements SoundType {
 
     this.playbackInterval = setInterval(() => {
       if (this.playBackListener && this.audio && !this.audio.paused) {
-        // Use actual recorded duration if available and audio duration is not accurate
-        const duration =
-          this.actualRecordedDuration > 0
-            ? this.actualRecordedDuration
-            : this.audio.duration * 1000;
-
+        const duration = this.getDurationMs(this.audio);
         const currentPosition = this.audio.currentTime * 1000;
 
-        // Ensure we don't exceed duration
-        const safePosition = Math.min(currentPosition, duration);
+        // Ensure we don't exceed a known duration
+        const safePosition =
+          duration > 0 ? Math.min(currentPosition, duration) : currentPosition;
 
         this.playBackListener({
           isMuted: this.audio.muted,
@@ -444,7 +474,7 @@ class SoundWebImpl implements SoundType {
         });
 
         // Check if playback has ended
-        if (this.audio.ended || currentPosition >= duration) {
+        if (this.audio.ended || (duration > 0 && currentPosition >= duration)) {
           this.stopPlaybackProgress();
           if (this.playBackListener) {
             // Send final update with 100% progress
@@ -466,9 +496,56 @@ class SoundWebImpl implements SoundType {
     }
   }
 
-  private getCurrentMetering(): number {
-    // Simplified metering - in a real implementation, you'd analyze the audio stream
-    return Math.random() * 40 - 40; // Random value between -40 and 0 dB
+  private assertCurrentPlayback(request: number): void {
+    if (request !== this.playbackRequest) {
+      throw new Error('Player start was superseded');
+    }
+  }
+
+  private releaseAudio(): void {
+    if (this.audio) {
+      this.audio.onended = null;
+      this.audio.pause();
+      this.audio = null;
+    }
+    if (this.fetchedAudioUrl) {
+      URL.revokeObjectURL(this.fetchedAudioUrl);
+      this.fetchedAudioUrl = null;
+    }
+  }
+
+  // 0 while the duration is unknown, such as before the metadata has loaded.
+  private getDurationMs(audio: HTMLAudioElement): number {
+    const recordedMs = recordedDurations.get(audio.src);
+    if (recordedMs) return recordedMs;
+    return Number.isFinite(audio.duration) ? audio.duration * 1000 : 0;
+  }
+
+  // Recording works without a meter, so a browser that cannot provide one only
+  // loses the metering values.
+  private createMeter(stream: MediaStream): Meter | null {
+    try {
+      this.audioContext ??= new AudioContext();
+      if (this.audioContext.state === 'suspended') {
+        this.audioContext.resume().catch(() => {});
+      }
+      const source = this.audioContext.createMediaStreamSource(stream);
+      const analyser = this.audioContext.createAnalyser();
+      source.connect(analyser);
+      return { source, analyser, samples: new Float32Array(analyser.fftSize) };
+    } catch (error) {
+      console.warn('Metering is not available:', error);
+      return null;
+    }
+  }
+
+  // Average power in dBFS, as AVAudioRecorder reports it on iOS.
+  private getCurrentMetering({ analyser, samples }: Meter): number {
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const sample of samples) sum += sample * sample;
+    const decibels = 10 * Math.log10(sum / samples.length);
+    return Math.min(0, Math.max(SILENCE_DB, decibels));
   }
 
   // Required by HybridObject interface but not used in web
@@ -494,8 +571,9 @@ class SoundWebImpl implements SoundType {
     this.stopPlayer().catch(() => {});
     this.removeRecordBackListener();
     this.removePlayBackListener();
+    this.removePlaybackEndListener();
     if (this.audioContext) {
-      this.audioContext.close();
+      this.audioContext.close().catch(() => {});
       this.audioContext = null;
     }
   }

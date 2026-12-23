@@ -287,6 +287,233 @@ describe('web entry point', () => {
     await sound.stopPlayer();
   });
 
+  describe('recorded time and duration', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const stopRecording = async (sound: ReturnType<typeof createSound>) => {
+      const stopped = sound.stopRecorder();
+      await jest.advanceTimersByTimeAsync(1);
+      return stopped;
+    };
+
+    it('continues after a pause without counting the paused time', async () => {
+      const sound = createSound();
+      const onRecord = jest.fn();
+      sound.setSubscriptionDuration(0.1);
+      sound.addRecordBackListener(onRecord);
+
+      await sound.startRecorder();
+      await jest.advanceTimersByTimeAsync(1000);
+      await sound.pauseRecorder();
+      await jest.advanceTimersByTimeAsync(5000);
+      await sound.resumeRecorder();
+      await jest.advanceTimersByTimeAsync(500);
+
+      expect(onRecord.mock.lastCall[0].currentPosition).toBeCloseTo(1500, -1);
+      const url = await stopRecording(sound);
+
+      const onEnd = jest.fn();
+      sound.addPlaybackEndListener(onEnd);
+      await sound.startPlayer(url);
+      MockAudio.instances[0]!.duration = Infinity;
+      MockAudio.instances[0]!.onended?.();
+      expect(onEnd.mock.lastCall[0].duration).toBeCloseTo(1500, -1);
+    });
+
+    it('does not give another source the duration of the recording', async () => {
+      const sound = createSound();
+      const onEnd = jest.fn();
+      sound.addPlaybackEndListener(onEnd);
+
+      await sound.startRecorder();
+      await jest.advanceTimersByTimeAsync(500);
+      await stopRecording(sound);
+      await sound.startPlayer('https://example.com/long.mp3');
+      MockAudio.instances[0]!.duration = 90;
+      MockAudio.instances[0]!.onended?.();
+
+      expect(onEnd).toHaveBeenCalledWith({
+        duration: 90_000,
+        currentPosition: 90_000,
+      });
+    });
+
+    it('keeps reporting the position while the duration is unknown', async () => {
+      const sound = createSound();
+      const onPlayback = jest.fn();
+      sound.addPlayBackListener(onPlayback);
+
+      await sound.startPlayer('https://example.com/stream.mp3');
+      MockAudio.instances[0]!.duration = NaN;
+      MockAudio.instances[0]!.currentTime = 1;
+      await jest.advanceTimersByTimeAsync(50);
+
+      expect(onPlayback.mock.calls.length).toBeGreaterThan(1);
+      expect(onPlayback).toHaveBeenLastCalledWith({
+        isMuted: false,
+        duration: 0,
+        currentPosition: 1000,
+      });
+      await sound.stopPlayer();
+    });
+  });
+
+  describe('metering', () => {
+    const installAudioContext = (level: number) => {
+      const source = { connect: jest.fn(), disconnect: jest.fn() };
+      const context = {
+        state: 'running',
+        close: jest.fn(async () => {}),
+        createMediaStreamSource: jest.fn(() => source),
+        createAnalyser: () => ({
+          fftSize: 4,
+          getFloatTimeDomainData: (samples: Float32Array) =>
+            samples.fill(level),
+        }),
+      };
+      (global as any).AudioContext = jest.fn(() => context);
+      return { context, source };
+    };
+
+    afterEach(() => {
+      jest.useRealTimers();
+      delete (global as any).AudioContext;
+    });
+
+    const readMetering = async (level: number) => {
+      jest.useFakeTimers();
+      const { source } = installAudioContext(level);
+      const sound = createSound();
+      const onRecord = jest.fn();
+      sound.addRecordBackListener(onRecord);
+      await sound.startRecorder(undefined, undefined, true);
+      await jest.advanceTimersByTimeAsync(20);
+      sound.dispose();
+      expect(source.disconnect).toHaveBeenCalledTimes(1);
+      return onRecord.mock.lastCall[0].currentMetering;
+    };
+
+    it('measures the microphone level in dBFS', async () => {
+      expect(await readMetering(0.1)).toBeCloseTo(-20, 3);
+    });
+
+    it('reports silence as -160 dB', async () => {
+      expect(await readMetering(0)).toBe(-160);
+    });
+
+    it('still records when metering is not available', async () => {
+      const consoleWarn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      const sound = createSound();
+
+      await expect(
+        sound.startRecorder(undefined, undefined, true)
+      ).resolves.toBe('recording_in_progress');
+
+      expect(consoleWarn).toHaveBeenCalled();
+      sound.dispose();
+      consoleWarn.mockRestore();
+    });
+  });
+
+  describe('playback requests', () => {
+    let revoke: jest.SpyInstance;
+    const respond = (overrides = {}) => ({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['audio']),
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      revoke = jest.spyOn(URL, 'revokeObjectURL');
+      (global as any).fetch = jest.fn(async () => respond());
+    });
+
+    afterEach(() => {
+      revoke.mockRestore();
+    });
+
+    const headers = { Authorization: 'Bearer token' };
+
+    it('releases audio fetched with headers when it stops', async () => {
+      const sound = createSound();
+      const url = await sound.startPlayer('https://example.com/a.mp3', headers);
+
+      expect(fetch).toHaveBeenCalledWith('https://example.com/a.mp3', {
+        headers,
+      });
+      expect(revoke).not.toHaveBeenCalled();
+      await sound.stopPlayer();
+      expect(revoke).toHaveBeenCalledWith(url);
+    });
+
+    it('rejects an error response instead of playing it', async () => {
+      const consoleError = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
+      (fetch as jest.Mock).mockResolvedValueOnce(
+        respond({ ok: false, status: 403 })
+      );
+      const sound = createSound();
+
+      await expect(
+        sound.startPlayer('https://example.com/a.mp3', headers)
+      ).rejects.toThrow('HTTP status 403');
+
+      expect(MockAudio.instances).toHaveLength(0);
+      consoleError.mockRestore();
+    });
+
+    it.each(['stopPlayer', 'dispose'] as const)(
+      'does not play audio that finishes loading after %s()',
+      async (method) => {
+        let finishFetch: (value: unknown) => void = () => {};
+        (fetch as jest.Mock).mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishFetch = resolve;
+          })
+        );
+        const sound = createSound();
+
+        const started = sound.startPlayer('https://example.com/a.mp3', headers);
+        sound[method]();
+        finishFetch(respond());
+
+        await expect(started).rejects.toThrow('Player start was superseded');
+        expect(MockAudio.instances).toHaveLength(0);
+      }
+    );
+
+    it('stops sending events after dispose', async () => {
+      const sound = createSound();
+      const onEnd = jest.fn();
+      sound.addPlaybackEndListener(onEnd);
+      await sound.startPlayer('https://example.com/a.mp3');
+      const { onended } = MockAudio.instances[0]!;
+
+      sound.dispose();
+      onended?.();
+
+      expect(MockAudio.instances[0]!.paused).toBe(true);
+      expect(onEnd).not.toHaveBeenCalled();
+    });
+  });
+
+  it('formats an unknown time as zero', () => {
+    const sound = createSound();
+
+    expect(sound.mmss(NaN)).toBe('00:00');
+    expect(sound.mmssss(Infinity)).toBe('00:00:00');
+  });
+
   it('creates independent web instances', () => {
     const first = createSound();
     const second = createSound();

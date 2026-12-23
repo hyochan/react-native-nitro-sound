@@ -29,7 +29,7 @@ object Logger {
   private fun log(priority: Int, message: String, tr: Throwable?) {
     if (!BuildConfig.DEBUG) return
     val fullMessage = if (tr != null) {
-      "$message\n${'$'}{Log.getStackTraceString(tr)}"
+      "$message\n${Log.getStackTraceString(tr)}"
     } else message
     Log.println(priority, TAG, fullMessage)
   }

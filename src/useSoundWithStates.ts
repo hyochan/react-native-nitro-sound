@@ -40,10 +40,11 @@ export function useSoundWithStates(
       options.onPlayback?.(e);
       const ended =
         e.ended || (e.duration > 0 && e.currentPosition >= e.duration);
-      const position = Math.min(
-        e.currentPosition ?? 0,
-        e.duration ?? Number.MAX_SAFE_INTEGER
-      );
+      // The duration is 0 while it is unknown, so it cannot limit the position.
+      const position =
+        e.duration > 0
+          ? Math.min(e.currentPosition, e.duration)
+          : e.currentPosition;
       setState((s) => ({
         ...s,
         isPlaying: !ended,
@@ -113,6 +114,14 @@ export function useSoundWithStates(
     [base]
   );
 
+  const dispose: UseSound['dispose'] = useMemo(
+    () => () => {
+      base.dispose();
+      setState((s) => ({ ...s, isRecording: false, isPlaying: false }));
+    },
+    [base]
+  );
+
   return useMemo(
     () => ({
       ...base,
@@ -121,6 +130,7 @@ export function useSoundWithStates(
       resumePlayer,
       stopPlayer,
       seekToPlayer,
+      dispose,
       state,
     }),
     [
@@ -130,6 +140,7 @@ export function useSoundWithStates(
       resumePlayer,
       stopPlayer,
       seekToPlayer,
+      dispose,
       state,
     ]
   );
