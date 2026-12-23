@@ -41,6 +41,7 @@ const wav = createWav();
 const sendAudio = (request, response) => {
   response.setHeader('Content-Type', 'audio/wav');
   response.setHeader('Accept-Ranges', 'bytes');
+  response.setHeader('Cache-Control', 'max-age=600');
   const range = /bytes=(\d+)-(\d*)/.exec(request.headers.range ?? '');
   if (!range) {
     response.end(wav);

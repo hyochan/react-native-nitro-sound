@@ -19,11 +19,15 @@ const post = (line: string) =>
 const firstLine = (error: any) =>
   String(error?.message ?? error).split('\n')[0];
 
+// A call that never settles is a result too, and must not block the next checks.
 const settle = (promise: Promise<unknown>) =>
-  promise.then(
-    (value) => `RESOLVED ${value}`,
-    (error) => `REJECTED ${firstLine(error)}`
-  );
+  Promise.race([
+    promise.then(
+      (value) => `RESOLVED ${value}`,
+      (error) => `REJECTED ${firstLine(error)}`
+    ),
+    sleep(90000).then(() => 'NEVER SETTLED'),
+  ]);
 
 async function run(log: (line: string) => void) {
   const sounds: ReturnType<typeof createNativeSound>[] = [];
@@ -62,14 +66,16 @@ async function run(log: (line: string) => void) {
     return `${await settle(sound.pauseRecorder())} | ${await settle(sound.resumeRecorder())}`;
   });
 
-  // REJECTED | REJECTED | RESOLVED
+  // REJECTED | RESOLVED | REJECTED. The response may be cached, and a cached one
+  // must not answer other credentials. Android reports each HTTP error only
+  // after about a minute.
   await check('http headers', async () => {
     const sound = createSound();
     const url = `${BASE}/secret.wav`;
     const missing = await settle(sound.startPlayer(url));
-    const wrong = await settle(sound.startPlayer(url, { 'X-Token': 'bad' }));
     const sent = await settle(sound.startPlayer(url, { 'X-Token': 'ok' }));
-    return `${missing} | ${wrong} | ${sent}`;
+    const wrong = await settle(sound.startPlayer(url, { 'X-Token': 'bad' }));
+    return `${missing} | ${sent} | ${wrong}`;
   });
 
   // first and again above 0, quiet=true
@@ -169,6 +175,24 @@ async function run(log: (line: string) => void) {
     await sleep(400);
     await sound.stopRecorder();
     return `eventsWhilePaused=${eventsWhilePaused}`;
+  });
+
+  // pause, start, stop
+  await check('recorder calls made at once settle in order', async () => {
+    const sound = createSound();
+    const order: string[] = [];
+    const track = (name: string, promise: Promise<unknown>) =>
+      settle(promise).then(() => order.push(name));
+    await sound.startRecorder();
+    await sleep(500);
+    const calls = [
+      track('pause', sound.pauseRecorder()),
+      track('start', sound.startRecorder()),
+    ];
+    await sleep(1500);
+    calls.push(track('stop', sound.stopRecorder()));
+    await Promise.all(calls);
+    return order.join(', ');
   });
 
   // RESOLVED three times
