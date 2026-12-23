@@ -206,6 +206,33 @@ describe('hooks', () => {
     expect(result.current.state.isPlaying ?? false).toBe(false);
   });
 
+  it.each([
+    ['useSound', useSound],
+    ['useSoundWithStates', useSoundWithStates],
+  ])('%s ignores a start that settles after dispose()', async (_name, hook) => {
+    const { result } = renderHook(
+      hook as (options: UseSoundOptions) => {
+        state: { isRecording: boolean; isPlaying: boolean };
+        startRecorder: SoundType['startRecorder'];
+        startPlayer: SoundType['startPlayer'];
+        dispose: () => void;
+      },
+      {}
+    );
+
+    await act(async () => {
+      const starts = [
+        result.current.startRecorder(),
+        result.current.startPlayer('file:///audio.m4a'),
+      ];
+      result.current.dispose();
+      await Promise.all(starts);
+    });
+
+    expect(result.current.state.isRecording).toBe(false);
+    expect(result.current.state.isPlaying).toBe(false);
+  });
+
   it('exposes the live instance under Strict Mode', async () => {
     const { result } = renderHook(useSound, {}, true);
     const live = latest();

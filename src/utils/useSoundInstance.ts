@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { Sound as SoundType } from '../specs/Sound.nitro';
 import { ensureSoundActivation } from './sound';
@@ -11,6 +11,32 @@ export function useLatest<T>(value: T): MutableRefObject<T> {
     ref.current = value;
   });
   return ref;
+}
+
+export type DisposeGuard = {
+  // Waits for a control, then runs its state update unless dispose() ran
+  // meanwhile. The result belongs to the disposed instance then, although the
+  // call itself may have succeeded.
+  settle: <T>(call: Promise<T>, update: () => void) => Promise<T>;
+  invalidate: () => void;
+};
+
+export function useDisposeGuard(): DisposeGuard {
+  const disposals = useRef(0);
+  return useMemo(
+    () => ({
+      settle: async (call, update) => {
+        const before = disposals.current;
+        const result = await call;
+        if (before === disposals.current) update();
+        return result;
+      },
+      invalidate: () => {
+        disposals.current++;
+      },
+    }),
+    []
+  );
 }
 
 export type UseSoundInstanceOptions = {

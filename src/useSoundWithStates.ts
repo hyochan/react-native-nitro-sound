@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { UseSound, UseSoundOptions } from './useSound';
 import { useSound } from './useSound';
 import type { PlayBackType, RecordBackType } from './specs/Sound.nitro';
+import { useDisposeGuard } from './utils/useSoundInstance';
 
 export type UseSoundWithStatesState = {
   isRecording: boolean;
@@ -67,59 +68,62 @@ export function useSoundWithStates(
     },
   });
 
+  const { settle, invalidate } = useDisposeGuard();
+
   // Wrap base controls to keep local state consistent even if native doesn't emit an event.
   const startPlayer: UseSound['startPlayer'] = useMemo(
     () =>
       async (...args) => {
-        const res = await base.startPlayer(...args);
-        setState((s) => ({ ...s, isPlaying: true }));
-        return res;
+        return settle(base.startPlayer(...args), () =>
+          setState((s) => ({ ...s, isPlaying: true }))
+        );
       },
-    [base]
+    [base, settle]
   );
   const pausePlayer: UseSound['pausePlayer'] = useMemo(
     () => async () => {
-      const res = await base.pausePlayer();
-      setState((s) => ({ ...s, isPlaying: false }));
-      return res;
+      return settle(base.pausePlayer(), () =>
+        setState((s) => ({ ...s, isPlaying: false }))
+      );
     },
-    [base]
+    [base, settle]
   );
   const resumePlayer: UseSound['resumePlayer'] = useMemo(
     () => async () => {
-      const res = await base.resumePlayer();
-      setState((s) => ({ ...s, isPlaying: true }));
-      return res;
+      return settle(base.resumePlayer(), () =>
+        setState((s) => ({ ...s, isPlaying: true }))
+      );
     },
-    [base]
+    [base, settle]
   );
   const stopPlayer: UseSound['stopPlayer'] = useMemo(
     () => async () => {
-      const res = await base.stopPlayer();
-      setState((s) => ({
-        ...s,
-        isPlaying: false,
-        playback: { position: 0, duration: s.playback.duration },
-      }));
-      return res;
+      return settle(base.stopPlayer(), () =>
+        setState((s) => ({
+          ...s,
+          isPlaying: false,
+          playback: { position: 0, duration: s.playback.duration },
+        }))
+      );
     },
-    [base]
+    [base, settle]
   );
   const seekToPlayer: UseSound['seekToPlayer'] = useMemo(
     () => async (t) => {
-      const res = await base.seekToPlayer(t);
-      setState((s) => ({ ...s, playback: { ...s.playback, position: t } }));
-      return res;
+      return settle(base.seekToPlayer(t), () =>
+        setState((s) => ({ ...s, playback: { ...s.playback, position: t } }))
+      );
     },
-    [base]
+    [base, settle]
   );
 
   const dispose: UseSound['dispose'] = useMemo(
     () => () => {
+      invalidate();
       base.dispose();
       setState((s) => ({ ...s, isRecording: false, isPlaying: false }));
     },
-    [base]
+    [base, invalidate]
   );
 
   return useMemo(

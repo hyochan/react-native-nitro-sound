@@ -261,7 +261,7 @@ The default recording path is app-private storage, so legacy external-storage pe
 | removePlayBackListener    |                                                  |      `void`       | Remove playback progress listener                     |
 | addPlaybackEndListener    |               `Function` callback                |      `void`       | Add playback completion listener                      |
 | removePlaybackEndListener |                                                  |      `void`       | Remove playback completion listener                   |
-| dispose                   |                                                  |      `void`       | Stop recording and playback, cancel a pending start, remove the listeners and release the instance. Do not use the instance afterwards. The hooks call it on unmount unless `autoDispose` is `false` |
+| dispose                   |                                                  |      `void`       | Stop recording and playback, cancel a pending start, remove the listeners and release the instance. On Android, a pending `startRecorder()` is not cancelled: it runs first and is then stopped. Do not use the instance afterward. The hooks call it on unmount unless `autoDispose` is `false` |
 
 ## Usage
 
@@ -419,7 +419,7 @@ export function Player() {
 }
 ```
 
-`useSoundWithStates()` renders on every progress update. To handle progress without rendering, use `useSound()` and its `onRecord`, `onPlayback` and `onPlaybackEnd` callbacks; its `state` holds only `isRecording` and `isPlaying`. `useSoundRecorder()` and `useSoundRecorderWithStates()` are the same pair for recording only. After `pauseRecorder()`, `isRecording` is `false` in `useSound()` but stays `true` in the two `WithStates` hooks until the recording stops.
+`useSoundWithStates()` renders on every progress update. To handle progress without rendering, use `useSound()` and its `onRecord`, `onPlayback` and `onPlaybackEnd` callbacks; its `state` holds only `isRecording` and `isPlaying`. `useSoundRecorder()` and `useSoundRecorderWithStates()` are the same pair for recording only. After `pauseRecorder()`, `isRecording` is `false` in `useSound()`, while the two `WithStates` hooks keep its last value: `true` once the first progress update has arrived.
 
 > Note: The default export remains a singleton for backward compatibility. Prefer `createSound()` and `useSound()` for new code and multiple instances.
 
@@ -511,7 +511,7 @@ Notes:
 
 - Default path on Android is `{filesDir}/sound_{timestamp}.mp4`, in the app's private files directory.
 - Default path on iOS is `{Documents}/sound_{timestamp}.m4a`.
-- Each recording gets a new file, and the library never deletes them. Remove the files your app no longer needs.
+- Each recording at the default path gets a new file. The library does not delete finished recordings, so remove the files your app no longer needs. On Android, a start that rejects because another app uses the microphone deletes its output file, also when you passed its path.
 - Default path for web: Files are stored as Blob URLs in memory.
 
 > **Tip**: Store the file path returned by `startRecorder()` immediately for later use in playback or file management.

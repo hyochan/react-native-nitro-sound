@@ -298,7 +298,7 @@ class HybridSound : HybridSoundSpec() {
                     starting = null
                     File(filePath).delete()
                     if (replacedRecording) notifyRecordingEnded()
-                    promise.reject(Exception(MICROPHONE_SILENCED_MESSAGE))
+                    handler.post { promise.reject(Exception(MICROPHONE_SILENCED_MESSAGE)) }
                     return@execute
                 }
 
@@ -309,19 +309,17 @@ class HybridSound : HybridSoundSpec() {
                 pausedRecordTime = 0L
                 isRecorderPaused = false
 
-                // Start timer on main thread
+                val fileUri = Uri.fromFile(File(filePath)).toString()
                 handler.post {
                     startRecordTimer()
+                    promise.resolve(fileUri)
                 }
-
-                val fileUri = Uri.fromFile(File(filePath)).toString()
-                promise.resolve(fileUri)
             } catch (e: Exception) {
                 // A recorder whose setup or start() threw was never adopted;
                 // release it so it doesn't keep holding the audio input.
                 starting?.release()
                 if (replacedRecording) notifyRecordingEnded()
-                promise.reject(e)
+                handler.post { promise.reject(e) }
             }
         }
 
@@ -357,9 +355,9 @@ class HybridSound : HybridSoundSpec() {
         }
     }
 
-    // Pause and resume settle on the main thread together with their timer
-    // change. startRecorder() starts its timer there too, so a pause made right
-    // after it cannot be undone by that timer starting late.
+    // Every recorder call settles on the main thread, together with its timer
+    // change. This keeps the results in call order, and a pause made right after
+    // startRecorder() cannot be undone by that timer starting late.
     override fun pauseRecorder(): Promise<String> {
         val promise = Promise<String>()
         recorderExecutor.execute {
@@ -373,7 +371,7 @@ class HybridSound : HybridSoundSpec() {
                 isRecorderPaused = true
                 endRecordTimer { promise.resolve("Recorder paused") }
             } catch (e: Exception) {
-                promise.reject(e)
+                handler.post { promise.reject(e) }
             }
         }
         return promise
@@ -393,7 +391,7 @@ class HybridSound : HybridSoundSpec() {
                     promise.resolve("Recorder resumed")
                 }
             } catch (e: Exception) {
-                promise.reject(e)
+                handler.post { promise.reject(e) }
             }
         }
         return promise

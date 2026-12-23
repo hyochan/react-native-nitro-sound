@@ -4,7 +4,11 @@ import type {
   PlayBackType,
   RecordBackType,
 } from './specs/Sound.nitro';
-import { useLatest, useSoundInstance } from './utils/useSoundInstance';
+import {
+  useDisposeGuard,
+  useLatest,
+  useSoundInstance,
+} from './utils/useSoundInstance';
 
 export type UseSoundOptions = {
   subscriptionDuration?: number; // seconds (aligns with native API)
@@ -108,37 +112,41 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
     removeListeners,
   });
 
+  const { settle, invalidate } = useDisposeGuard();
+
   // A disposed instance sends no more events, so nothing else clears the flags.
   const dispose = useCallback(() => {
+    invalidate();
     disposeSound();
     setState((s) => ({ ...s, isRecording: false, isPlaying: false }));
-  }, [disposeSound]);
+  }, [disposeSound, invalidate]);
 
   // Controls (wrap to update local state eagerly when appropriate)
   const startRecorder = useCallback<SoundType['startRecorder']>(
     async (...args) => {
-      const res = await getSound().startRecorder(...args);
-      setState((s) => ({ ...s, isRecording: true }));
-      return res;
+      return settle(getSound().startRecorder(...args), () =>
+        setState((s) => ({ ...s, isRecording: true }))
+      );
     },
-    [getSound]
+    [getSound, settle]
   );
 
   const pauseRecorder = useCallback<SoundType['pauseRecorder']>(async () => {
-    const res = await getSound().pauseRecorder();
-    setState((s) => ({ ...s, isRecording: false }));
-    return res;
-  }, [getSound]);
+    return settle(getSound().pauseRecorder(), () =>
+      setState((s) => ({ ...s, isRecording: false }))
+    );
+  }, [getSound, settle]);
 
   const resumeRecorder = useCallback<SoundType['resumeRecorder']>(async () => {
-    const res = await getSound().resumeRecorder();
-    setState((s) => ({ ...s, isRecording: true }));
-    return res;
-  }, [getSound]);
+    return settle(getSound().resumeRecorder(), () =>
+      setState((s) => ({ ...s, isRecording: true }))
+    );
+  }, [getSound, settle]);
 
   const stopRecorder = useCallback<SoundType['stopRecorder']>(async () => {
-    const res = await getSound().stopRecorder();
-    setState((s) => ({ ...s, isRecording: false }));
+    const res = await settle(getSound().stopRecorder(), () =>
+      setState((s) => ({ ...s, isRecording: false }))
+    );
     // Inform consumer that recording ended
     optionsRef.current.onRecord?.({
       isRecording: false,
@@ -147,42 +155,42 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
       ended: true,
     });
     return res;
-  }, [getSound, optionsRef]);
+  }, [getSound, optionsRef, settle]);
 
   const startPlayer = useCallback<SoundType['startPlayer']>(
     async (...args) => {
-      const res = await getSound().startPlayer(...args);
-      setState((s) => ({ ...s, isPlaying: true }));
-      return res;
+      return settle(getSound().startPlayer(...args), () =>
+        setState((s) => ({ ...s, isPlaying: true }))
+      );
     },
-    [getSound]
+    [getSound, settle]
   );
 
   const pausePlayer = useCallback<SoundType['pausePlayer']>(async () => {
-    const res = await getSound().pausePlayer();
-    setState((s) => ({ ...s, isPlaying: false }));
-    return res;
-  }, [getSound]);
+    return settle(getSound().pausePlayer(), () =>
+      setState((s) => ({ ...s, isPlaying: false }))
+    );
+  }, [getSound, settle]);
 
   const resumePlayer = useCallback<SoundType['resumePlayer']>(async () => {
-    const res = await getSound().resumePlayer();
-    setState((s) => ({ ...s, isPlaying: true }));
-    return res;
-  }, [getSound]);
+    return settle(getSound().resumePlayer(), () =>
+      setState((s) => ({ ...s, isPlaying: true }))
+    );
+  }, [getSound, settle]);
 
   const stopPlayer = useCallback<SoundType['stopPlayer']>(async () => {
-    const res = await getSound().stopPlayer();
-    setState((s) => ({ ...s, isPlaying: false, currentPosition: 0 }));
-    return res;
-  }, [getSound]);
+    return settle(getSound().stopPlayer(), () =>
+      setState((s) => ({ ...s, isPlaying: false, currentPosition: 0 }))
+    );
+  }, [getSound, settle]);
 
   const seekToPlayer = useCallback<SoundType['seekToPlayer']>(
     async (time) => {
-      const res = await getSound().seekToPlayer(time);
-      setState((s) => ({ ...s, currentPosition: time }));
-      return res;
+      return settle(getSound().seekToPlayer(time), () =>
+        setState((s) => ({ ...s, currentPosition: time }))
+      );
     },
-    [getSound]
+    [getSound, settle]
   );
 
   const setVolume = useCallback<SoundType['setVolume']>(

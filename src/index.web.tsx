@@ -47,6 +47,24 @@ const getRecordedMs = (session: RecordingSession): number =>
     ? session.recordedMs
     : session.recordedMs + performance.now() - session.runningSince;
 
+type PendingPlayback = {
+  controller: AbortController;
+  silence: () => void;
+};
+
+const SUPERSEDED_MESSAGE = 'Player start was superseded';
+
+const assertNotSuperseded = ({ controller }: PendingPlayback): void => {
+  if (controller.signal.aborted) throw new Error(SUPERSEDED_MESSAGE);
+};
+
+const rejectWhenSuperseded = ({ controller }: PendingPlayback) =>
+  new Promise<never>((_resolve, reject) => {
+    controller.signal.addEventListener('abort', () =>
+      reject(new Error(SUPERSEDED_MESSAGE))
+    );
+  });
+
 class SoundWebImpl implements SoundType {
   private recording: RecordingSession | null = null;
   // Changes on every start and on dispose, so a late microphone grant can tell
@@ -55,10 +73,11 @@ class SoundWebImpl implements SoundType {
   private pendingStop: Promise<void> | null = null;
   private audioContext: AudioContext | null = null;
   private audio: HTMLAudioElement | null = null;
-  // Changes on every start and stop, so a start still loading can tell that a
-  // later call replaced it.
-  private playbackRequest: number = 0;
-  // Made here for audio fetched with headers, so revoked here too.
+  // The start that has not settled yet. A later start, stop or dispose aborts
+  // it, which also silences the audio it had begun to play.
+  private pendingPlayback: PendingPlayback | null = null;
+  // Made here for audio fetched with headers. startPlayer() returns it, so it
+  // stays valid until the next such audio or dispose().
   private fetchedAudioUrl: string | null = null;
   private recordBackListener: ((recordingMeta: RecordBackType) => void) | null =
     null;
@@ -213,91 +232,110 @@ class SoundWebImpl implements SoundType {
     uri?: string,
     httpHeaders?: Record<string, string>
   ): Promise<string> {
-    const request = ++this.playbackRequest;
-    let fetchedUrl: string | null = null;
+    this.supersedePlayback();
+    const pending: PendingPlayback = {
+      controller: new AbortController(),
+      silence: () => {},
+    };
+    this.pendingPlayback = pending;
 
     try {
-      // Determine requested URL to play (remote or last recording)
-      let requestedUrl: string | null = uri || this.recordingUrl;
-
-      if (uri && httpHeaders && Object.keys(httpHeaders).length > 0) {
-        const response = await fetch(uri, { headers: httpHeaders });
-        if (!response.ok) {
-          throw new Error(
-            `Server responded with HTTP status ${response.status}`
-          );
-        }
-        const blob = await response.blob();
-        this.assertCurrentPlayback(request);
-        fetchedUrl = URL.createObjectURL(blob);
-        requestedUrl = fetchedUrl;
-      }
-
-      // If we already have an audio element and it's paused on the same source, just resume
-      if (this.audio && this.audio.paused) {
-        const currentSrc = this.audio.currentSrc || this.audio.src;
-        if (!requestedUrl || currentSrc === requestedUrl) {
-          await this.audio.play();
-          this.assertCurrentPlayback(request);
-          this.startPlaybackProgress();
-          return currentSrc || requestedUrl || '';
-        }
-      }
-
-      if (!requestedUrl) throw new Error('No audio URI provided');
-
-      // Stop the audio being replaced, since stopPlayer can no longer reach it
-      this.releaseAudio();
-
-      // Create or replace audio element for a (new or same) source
-      const audio = new Audio();
-      this.audio = audio;
-      this.fetchedAudioUrl = fetchedUrl;
-      fetchedUrl = null;
-      audio.volume = this.currentVolume;
-      audio.src = requestedUrl;
-
-      // Add ended event listener
-      audio.onended = () => {
-        this.stopPlaybackProgress();
-
-        const finalDuration = this.getDurationMs(audio);
-
-        if (this.playBackListener) {
-          // Send final update with exact duration
-          this.playBackListener({
-            isMuted: audio.muted,
-            duration: finalDuration,
-            currentPosition: finalDuration,
-          });
-        }
-
-        if (this.playbackEndListener) {
-          // Send playback end event
-          this.playbackEndListener({
-            duration: finalDuration,
-            currentPosition: finalDuration,
-          });
-        }
-      };
-
-      await audio.play();
-      this.assertCurrentPlayback(request);
-      this.startPlaybackProgress();
-
-      return requestedUrl;
+      return await Promise.race([
+        rejectWhenSuperseded(pending),
+        this.loadPlayback(pending, uri, httpHeaders),
+      ]);
     } catch (error) {
-      if (fetchedUrl) URL.revokeObjectURL(fetchedUrl);
       // A later start or stop is expected, so only report real failures
-      this.assertCurrentPlayback(request);
+      assertNotSuperseded(pending);
       console.error('Failed to start playback:', error);
       throw new Error(`Failed to start playback: ${error}`);
+    } finally {
+      if (this.pendingPlayback === pending) this.pendingPlayback = null;
     }
+  }
+
+  private async loadPlayback(
+    pending: PendingPlayback,
+    uri?: string,
+    httpHeaders?: Record<string, string>
+  ): Promise<string> {
+    // Determine requested URL to play (remote or last recording)
+    let requestedUrl: string | null = uri || this.recordingUrl;
+
+    if (uri && httpHeaders && Object.keys(httpHeaders).length > 0) {
+      const response = await fetch(uri, {
+        headers: httpHeaders,
+        signal: pending.controller.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`Server responded with HTTP status ${response.status}`);
+      }
+      const blob = await response.blob();
+      assertNotSuperseded(pending);
+      this.revokeFetchedAudio();
+      this.fetchedAudioUrl = URL.createObjectURL(blob);
+      requestedUrl = this.fetchedAudioUrl;
+    }
+
+    // If we already have an audio element and it's paused on the same source, just resume
+    const current = this.audio;
+    if (current && current.paused) {
+      const currentSrc = current.currentSrc || current.src;
+      if (!requestedUrl || currentSrc === requestedUrl) {
+        pending.silence = () => current.pause();
+        await current.play();
+        assertNotSuperseded(pending);
+        this.startPlaybackProgress();
+        return currentSrc || requestedUrl || '';
+      }
+    }
+
+    if (!requestedUrl) throw new Error('No audio URI provided');
+
+    // Stop the audio being replaced, since stopPlayer can no longer reach it
+    this.releaseAudio();
+
+    // Create or replace audio element for a (new or same) source
+    const audio = new Audio();
+    this.audio = audio;
+    pending.silence = () => this.releaseAudio();
+    audio.volume = this.currentVolume;
+    audio.src = requestedUrl;
+
+    // Add ended event listener
+    audio.onended = () => {
+      this.stopPlaybackProgress();
+
+      const finalDuration = this.getDurationMs(audio);
+
+      if (this.playBackListener) {
+        // Send final update with exact duration
+        this.playBackListener({
+          isMuted: audio.muted,
+          duration: finalDuration,
+          currentPosition: finalDuration,
+        });
+      }
+
+      if (this.playbackEndListener) {
+        // Send playback end event
+        this.playbackEndListener({
+          duration: finalDuration,
+          currentPosition: finalDuration,
+        });
+      }
+    };
+
+    await audio.play();
+    assertNotSuperseded(pending);
+    this.startPlaybackProgress();
+
+    return requestedUrl;
   }
 
   async stopPlayer(): Promise<string> {
     // Align with native behavior: be idempotent and resolve even if nothing is playing
-    this.playbackRequest++;
+    this.supersedePlayback();
     this.stopPlaybackProgress();
     this.releaseAudio();
     return 'stopped';
@@ -496,10 +534,12 @@ class SoundWebImpl implements SoundType {
     }
   }
 
-  private assertCurrentPlayback(request: number): void {
-    if (request !== this.playbackRequest) {
-      throw new Error('Player start was superseded');
-    }
+  private supersedePlayback(): void {
+    const pending = this.pendingPlayback;
+    if (!pending) return;
+    this.pendingPlayback = null;
+    pending.controller.abort();
+    pending.silence();
   }
 
   private releaseAudio(): void {
@@ -508,6 +548,9 @@ class SoundWebImpl implements SoundType {
       this.audio.pause();
       this.audio = null;
     }
+  }
+
+  private revokeFetchedAudio(): void {
     if (this.fetchedAudioUrl) {
       URL.revokeObjectURL(this.fetchedAudioUrl);
       this.fetchedAudioUrl = null;
@@ -569,6 +612,7 @@ class SoundWebImpl implements SoundType {
     this.recordingRequest++;
     this.discardRecording();
     this.stopPlayer().catch(() => {});
+    this.revokeFetchedAudio();
     this.removeRecordBackListener();
     this.removePlayBackListener();
     this.removePlaybackEndListener();

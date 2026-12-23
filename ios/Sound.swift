@@ -841,6 +841,14 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         return URL(fileURLWithPath: String(uri.dropFirst(scheme.count)))
     }
 
+    // The shared cache matches a response by URL only, so it could answer one
+    // user's request with audio loaded with another user's credentials.
+    private static let uncachedURLSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
     // Blocks its caller until the download ends, so it runs off sessionQueue.
     private func loadRemoteAudio(_ url: URL, headers: [String: String]?) throws -> Data {
         guard let headers = headers, !headers.isEmpty else {
@@ -853,7 +861,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
         var result: Result<Data, Error> = .failure(PlayerSetupError(message: "No response from server"))
         let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        HybridSound.uncachedURLSession.dataTask(with: request) { data, response, error in
             if let error = error {
                 result = .failure(error)
             } else if let status = (response as? HTTPURLResponse)?.statusCode, !(200...299).contains(status) {

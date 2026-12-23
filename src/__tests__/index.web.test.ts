@@ -443,16 +443,47 @@ describe('web entry point', () => {
 
     const headers = { Authorization: 'Bearer token' };
 
-    it('releases audio fetched with headers when it stops', async () => {
+    it('keeps fetched audio playable until the next one or dispose()', async () => {
       const sound = createSound();
       const url = await sound.startPlayer('https://example.com/a.mp3', headers);
 
-      expect(fetch).toHaveBeenCalledWith('https://example.com/a.mp3', {
-        headers,
-      });
-      expect(revoke).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledWith(
+        'https://example.com/a.mp3',
+        expect.objectContaining({ headers })
+      );
+      await sound.startPlayer(url);
+      expect(MockAudio.instances[1]!.src).toBe(url);
       await sound.stopPlayer();
+      expect(revoke).not.toHaveBeenCalled();
+
+      await sound.startPlayer('https://example.com/b.mp3', headers);
+      expect(revoke).toHaveBeenCalledTimes(1);
       expect(revoke).toHaveBeenCalledWith(url);
+      sound.dispose();
+      expect(revoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('silences a start whose replacement fails', async () => {
+      const consoleError = jest
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
+      const sound = createSound();
+      const first = sound.startPlayer('https://example.com/a.mp3');
+      first.catch(() => {});
+      // Its play() has not settled yet
+      const audio = MockAudio.instances[0]!;
+      expect(audio.paused).toBe(false);
+      (fetch as jest.Mock).mockResolvedValueOnce(
+        respond({ ok: false, status: 403 })
+      );
+
+      const second = sound.startPlayer('https://example.com/b.mp3', headers);
+
+      await expect(first).rejects.toThrow('Player start was superseded');
+      await expect(second).rejects.toThrow('HTTP status 403');
+      expect(audio.paused).toBe(true);
+      expect(audio.onended).toBeNull();
+      consoleError.mockRestore();
     });
 
     it('rejects an error response instead of playing it', async () => {
@@ -473,7 +504,7 @@ describe('web entry point', () => {
     });
 
     it.each(['stopPlayer', 'dispose'] as const)(
-      'does not play audio that finishes loading after %s()',
+      'rejects a start that is still loading as soon as %s() runs',
       async (method) => {
         let finishFetch: (value: unknown) => void = () => {};
         (fetch as jest.Mock).mockReturnValueOnce(
@@ -485,9 +516,11 @@ describe('web entry point', () => {
 
         const started = sound.startPlayer('https://example.com/a.mp3', headers);
         sound[method]();
-        finishFetch(respond());
 
         await expect(started).rejects.toThrow('Player start was superseded');
+        expect((fetch as jest.Mock).mock.calls[0][1].signal.aborted).toBe(true);
+        finishFetch(respond());
+        await new Promise((resolve) => setTimeout(resolve, 0));
         expect(MockAudio.instances).toHaveLength(0);
       }
     );
