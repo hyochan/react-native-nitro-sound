@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { PermissionsAndroid, Platform, ScrollView, Text } from 'react-native';
 import {
   AVLinearPCMBitDepthKeyIOSType,
-  createSound,
+  createSound as createNativeSound,
 } from 'react-native-nitro-sound';
 
 const BASE = 'http://localhost:8099';
@@ -26,11 +26,27 @@ const settle = (promise: Promise<unknown>) =>
   );
 
 async function run(log: (line: string) => void) {
+  const sounds: ReturnType<typeof createNativeSound>[] = [];
+  const createSound = () => {
+    const sound = createNativeSound();
+    sounds.push(sound);
+    return sound;
+  };
+
   const check = async (name: string, body: () => Promise<string>) => {
     try {
       log(`${name}: ${await body()}`);
     } catch (error) {
       log(`${name}: THREW ${firstLine(error)}`);
+    } finally {
+      // Also after a failure, so one check cannot affect the next.
+      for (const sound of sounds.splice(0)) {
+        try {
+          sound.dispose();
+        } catch {
+          // The check disposed it itself.
+        }
+      }
     }
   };
 
@@ -53,7 +69,6 @@ async function run(log: (line: string) => void) {
     const missing = await settle(sound.startPlayer(url));
     const wrong = await settle(sound.startPlayer(url, { 'X-Token': 'bad' }));
     const sent = await settle(sound.startPlayer(url, { 'X-Token': 'ok' }));
-    sound.dispose();
     return `${missing} | ${wrong} | ${sent}`;
   });
 
@@ -75,7 +90,6 @@ async function run(log: (line: string) => void) {
     const quiet = events === first;
     sound.addPlayBackListener(listener);
     await sleep(400);
-    sound.dispose();
     return `first=${first} quiet=${quiet} again=${events - first}`;
   });
 
@@ -101,7 +115,6 @@ async function run(log: (line: string) => void) {
     const resumedAt = Date.now();
     await sleep(1000);
     const rate = (position - pausedAt) / (Date.now() - resumedAt);
-    sound.dispose();
     return `eventsWhilePaused=${eventsWhilePaused} rate=${rate.toFixed(2)}`;
   });
 
@@ -137,7 +150,6 @@ async function run(log: (line: string) => void) {
     await sleep(700);
     const end = position;
     recording = await sound.stopRecorder();
-    sound.dispose();
     return `pausedAt=${Math.round(pausedAt)} eventsWhilePaused=${eventsWhilePaused} end=${Math.round(end)} | ${pausedTwice} | ${resumedTwice}`;
   });
 
@@ -156,7 +168,6 @@ async function run(log: (line: string) => void) {
     await sound.resumeRecorder();
     await sleep(400);
     await sound.stopRecorder();
-    sound.dispose();
     return `eventsWhilePaused=${eventsWhilePaused}`;
   });
 
@@ -168,7 +179,6 @@ async function run(log: (line: string) => void) {
     await sleep(900);
     const stopped = await settle(sound.stopRecorder());
     const played = await settle(sound.startPlayer(uri));
-    sound.dispose();
     return `${started} | ${stopped} | ${played}`;
   });
 
@@ -189,7 +199,6 @@ async function run(log: (line: string) => void) {
     await sound.stopRecorder();
     await sound.startPlayer(`${BASE}/a.wav`);
     await sleep(300);
-    sound.dispose();
     return `record=${recordEvents > 0} play=${playEvents > 0}`;
   });
 
@@ -203,7 +212,6 @@ async function run(log: (line: string) => void) {
       });
       await sleep(600);
       const uri = await sound.stopRecorder();
-      sound.dispose();
       return uri;
     });
   }
@@ -222,7 +230,6 @@ async function run(log: (line: string) => void) {
     const started = await settle(next.startRecorder());
     await sleep(500);
     const stopped = await settle(next.stopRecorder());
-    next.dispose();
     return `${started} | ${stopped}`;
   });
 
