@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useSoundRecorder } from './useSoundRecorder';
 import type { UseSoundRecorderOptions } from './useSoundRecorder';
 import type { RecordBackType } from './specs/Sound.nitro';
@@ -35,12 +35,20 @@ export function useSoundRecorderWithStates(
     },
   });
 
+  // A disposed instance sends no more events, so nothing else clears the flag.
+  const { dispose: disposeBase } = base;
+  const dispose = useCallback(() => {
+    disposeBase();
+    setState((s) => ({ ...s, isRecording: false }));
+  }, [disposeBase]);
+
   return useMemo(
     () => ({
       ...base,
+      dispose,
       state,
     }),
-    [base, state]
+    [base, dispose, state]
   );
 }
 

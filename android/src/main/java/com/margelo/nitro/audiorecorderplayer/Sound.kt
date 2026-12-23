@@ -13,8 +13,10 @@ import android.os.SystemClock
 import android.content.Context
 import com.facebook.react.bridge.ReactApplicationContext
 import com.margelo.nitro.NitroModules
+import com.margelo.nitro.audiorecorderplayer.Logger
 import com.margelo.nitro.core.Promise
 import java.io.File
+import java.util.Locale
 import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.LinkedBlockingQueue
@@ -47,14 +49,19 @@ class HybridSound : HybridSoundSpec() {
     private var preparingMediaPlayer: MediaPlayer? = null
     private var playerStartCancellation: (() -> Unit)? = null
     private var playerGeneration = 0L
+    // A speed set while the player was not playing. Guarded by mediaPlayerLock.
+    private var pendingPlaybackSpeed: Double? = null
 
     private var recordBackListener: ((recordingMeta: RecordBackType) -> Unit)? = null
     private var playBackListener: ((playbackMeta: PlayBackType) -> Unit)? = null
     private var playbackEndListener: ((playbackEndMeta: PlaybackEndType) -> Unit)? = null
 
     private var subscriptionDuration: Long = 60L
+    // Both use the monotonic clock, so a system time change cannot move them.
     private var recordStartTime: Long = 0L
     private var pausedRecordTime: Long = 0L
+    // Owned by recorderExecutor.
+    private var isRecorderPaused = false
     private var meteringEnabled: Boolean = false
     
     // Metering-related properties
@@ -149,7 +156,7 @@ class HybridSound : HybridSoundSpec() {
             lastRecordingUri = null
 
             // Create file path
-            val filePath = uri ?: run {
+            val filePath = uri?.let(::toFilePath) ?: run {
                 val dir = context.filesDir
                 val fileName = "sound_${System.currentTimeMillis()}.mp4"
                 File(dir, fileName).absolutePath
@@ -159,6 +166,7 @@ class HybridSound : HybridSoundSpec() {
                 replacedRecording = true
                 mediaRecorder = null
                 currentRecordingPath = null
+                isRecorderPaused = false
                 handler.post { stopRecordTimer() }
                 runCatching { previous.stop() }
                 previous.release()
@@ -279,7 +287,7 @@ class HybridSound : HybridSoundSpec() {
                 prepare()
             }
                 recorder.start()
-                val startedAt = System.currentTimeMillis()
+                val startedAt = SystemClock.elapsedRealtime()
 
                 // Since Android 10, start() succeeds while another app holds the
                 // microphone, and this recorder only captures silence (#614).
@@ -290,7 +298,7 @@ class HybridSound : HybridSoundSpec() {
                     starting = null
                     File(filePath).delete()
                     if (replacedRecording) notifyRecordingEnded()
-                    promise.reject(Exception(MICROPHONE_SILENCED_MESSAGE))
+                    handler.post { promise.reject(Exception(MICROPHONE_SILENCED_MESSAGE)) }
                     return@execute
                 }
 
@@ -299,20 +307,19 @@ class HybridSound : HybridSoundSpec() {
                 starting = null
                 recordStartTime = startedAt
                 pausedRecordTime = 0L
-
-                // Start timer on main thread
-                handler.post {
-                    startRecordTimer()
-                }
+                isRecorderPaused = false
 
                 val fileUri = Uri.fromFile(File(filePath)).toString()
-                promise.resolve(fileUri)
+                handler.post {
+                    startRecordTimer()
+                    promise.resolve(fileUri)
+                }
             } catch (e: Exception) {
                 // A recorder whose setup or start() threw was never adopted;
                 // release it so it doesn't keep holding the audio input.
                 starting?.release()
                 if (replacedRecording) notifyRecordingEnded()
-                promise.reject(e)
+                handler.post { promise.reject(e) }
             }
         }
 
@@ -348,20 +355,23 @@ class HybridSound : HybridSoundSpec() {
         }
     }
 
+    // Every recorder call settles on the main thread, together with its timer
+    // change. This keeps the results in call order, and a pause made right after
+    // startRecorder() cannot be undone by that timer starting late.
     override fun pauseRecorder(): Promise<String> {
         val promise = Promise<String>()
         recorderExecutor.execute {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    mediaRecorder?.pause()
-                    pausedRecordTime = System.currentTimeMillis() - recordStartTime
-                    stopRecordTimer()
-                    promise.resolve("Recorder paused")
-                } else {
-                    throw Exception("Pause is not supported on Android API < 24")
+                val recorder = mediaRecorder
+                if (recorder == null || isRecorderPaused) {
+                    throw Exception("Recorder is not recording")
                 }
+                recorder.pause()
+                pausedRecordTime = SystemClock.elapsedRealtime() - recordStartTime
+                isRecorderPaused = true
+                endRecordTimer { promise.resolve("Recorder paused") }
             } catch (e: Exception) {
-                promise.reject(e)
+                handler.post { promise.reject(e) }
             }
         }
         return promise
@@ -371,16 +381,17 @@ class HybridSound : HybridSoundSpec() {
         val promise = Promise<String>()
         recorderExecutor.execute {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    mediaRecorder?.resume()
-                    recordStartTime = System.currentTimeMillis() - pausedRecordTime
+                val recorder = mediaRecorder ?: throw Exception("Recorder is not recording")
+                if (!isRecorderPaused) throw Exception("Recorder is already recording")
+                recorder.resume()
+                recordStartTime = SystemClock.elapsedRealtime() - pausedRecordTime
+                isRecorderPaused = false
+                handler.post {
                     startRecordTimer()
                     promise.resolve("Recorder resumed")
-                } else {
-                    throw Exception("Resume is not supported on Android API < 24")
                 }
             } catch (e: Exception) {
-                promise.reject(e)
+                handler.post { promise.reject(e) }
             }
         }
         return promise
@@ -403,6 +414,7 @@ class HybridSound : HybridSoundSpec() {
             }
             mediaRecorder = null
             currentRecordingPath = null
+            isRecorderPaused = false
 
             try {
                 recorder.apply {
@@ -473,6 +485,7 @@ class HybridSound : HybridSoundSpec() {
             cancelPreviousStart = playerStartCancellation
             mediaPlayer = null
             preparingMediaPlayer = null
+            pendingPlaybackSpeed = null
             playerStartCancellation = rejectSuperseded
         }
         cancelPreviousStart?.invoke()
@@ -764,6 +777,11 @@ class HybridSound : HybridSoundSpec() {
                 // player otherwise makes resume look like a no-op with no error (#626).
                 val player = mediaPlayer ?: throw Exception("No player instance")
                 player.start()
+                pendingPlaybackSpeed?.let { speed ->
+                    pendingPlaybackSpeed = null
+                    runCatching { applyPlaybackSpeed(player, speed) }
+                        .onFailure { Logger.w("Could not apply playback speed $speed", it) }
+                }
                 startPlayTimer()
             }
             "Player resumed"
@@ -793,27 +811,34 @@ class HybridSound : HybridSoundSpec() {
 
     override fun setPlaybackSpeed(playbackSpeed: Double): Promise<String> {
         return Promise.parallel {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                synchronized(mediaPlayerLock) {
-                    val player = mediaPlayer ?: throw Exception("No player instance")
-                    val params = try {
-                        player.playbackParams
-                    } catch (_: Exception) {
-                        android.media.PlaybackParams()
-                    }
-                    params.speed = playbackSpeed.toFloat()
-                    player.playbackParams = params
-                    "Playback speed set to $playbackSpeed"
+            synchronized(mediaPlayerLock) {
+                val player = mediaPlayer ?: throw Exception("No player instance")
+                // Setting a speed starts a MediaPlayer that is not playing, so
+                // a paused player gets it from resumePlayer() instead.
+                if (player.isPlaying) {
+                    applyPlaybackSpeed(player, playbackSpeed)
+                } else {
+                    pendingPlaybackSpeed = playbackSpeed
                 }
-            } else {
-                throw Exception("Playback speed is not supported on Android API < 23")
             }
+            "Playback speed set to $playbackSpeed"
         }
+    }
+
+    private fun applyPlaybackSpeed(player: MediaPlayer, speed: Double) {
+        val params = try {
+            player.playbackParams
+        } catch (_: Exception) {
+            android.media.PlaybackParams()
+        }
+        params.speed = speed.toFloat()
+        player.playbackParams = params
     }
 
     // Subscription
     override fun setSubscriptionDuration(sec: Double) {
-        subscriptionDuration = (sec * 1000).toLong()
+        // Timer rejects a period that is not positive.
+        subscriptionDuration = (sec * 1000).toLong().coerceAtLeast(1L)
     }
 
     // Listeners
@@ -847,23 +872,73 @@ class HybridSound : HybridSoundSpec() {
 
     // Utility methods
     override fun mmss(secs: Double): String {
+        if (!secs.isFinite()) return mmss(0.0)
         val totalSeconds = secs.toInt()
         val minutes = totalSeconds / 60
         val seconds = totalSeconds % 60
-        return String.format("%02d:%02d", minutes, seconds)
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
 
     override fun mmssss(milisecs: Double): String {
+        if (!milisecs.isFinite()) return mmssss(0.0)
         val totalSeconds = (milisecs / 1000).toInt()
         val minutes = totalSeconds / 60
         val seconds = totalSeconds % 60
         val milliseconds = ((milisecs % 1000) / 10).toInt()
-        return String.format("%02d:%02d:%02d", minutes, seconds, milliseconds)
+        return String.format(Locale.US, "%02d:%02d:%02d", minutes, seconds, milliseconds)
     }
 
-    // Removed redundant meteringUpdateInterval property; using METERING_UPDATE_INTERVAL_MS directly
+    // Disposal
+
+    // Called from JS dispose(). Stops everything this instance runs, so a
+    // recording or playback does not outlive the object that controls it.
+    override fun dispose() {
+        // First, so no event of the work ended below follows dispose().
+        removeRecordBackListener()
+        removePlayBackListener()
+        removePlaybackEndListener()
+
+        val player: MediaPlayer?
+        val preparingPlayer: MediaPlayer?
+        val cancelPendingStart: (() -> Unit)?
+        synchronized(mediaPlayerLock) {
+            playerGeneration++
+            player = mediaPlayer
+            preparingPlayer = preparingMediaPlayer
+            cancelPendingStart = playerStartCancellation
+            mediaPlayer = null
+            preparingMediaPlayer = null
+            playerStartCancellation = null
+        }
+        cancelPendingStart?.invoke()
+        stopPlayTimer()
+        CoroutineScope(Dispatchers.IO).launch {
+            player?.let(::releaseMediaPlayer)
+            preparingPlayer?.let(::releaseMediaPlayer)
+        }
+
+        // Queued like any recorder call, so it also ends a start made earlier.
+        recorderExecutor.execute {
+            mediaRecorder?.let { recorder ->
+                mediaRecorder = null
+                currentRecordingPath = null
+                isRecorderPaused = false
+                runCatching { recorder.stop() }
+                recorder.release()
+            }
+            endRecordTimer {}
+        }
+
+        super.dispose()
+    }
 
     // Private methods
+
+    // Accepts the file:// URIs that startRecorder() and stopRecorder() return,
+    // since MediaRecorder takes only a path.
+    private fun toFilePath(uri: String): String =
+        if (uri.startsWith("file://")) Uri.parse(uri).path ?: uri else uri
+
     // For audioMetering using mediaRecorder
     private fun getSimpleMetering(): Double {
       return try {
@@ -897,9 +972,9 @@ class HybridSound : HybridSoundSpec() {
         recordTimer = timer
         timer.scheduleAtFixedRate(object : TimerTask() {
             override fun run() {
-                val currentTime = System.currentTimeMillis() - recordStartTime
+                val now = SystemClock.elapsedRealtime()
+                val currentTime = now - recordStartTime
                 val meteringValue = if (meteringEnabled) {
-                  val now = System.currentTimeMillis()
                   if (now - lastMeteringUpdateTime >= METERING_UPDATE_INTERVAL_MS) {
                     lastMeteringValue = getSimpleMetering()
                     lastMeteringUpdateTime = now
@@ -968,8 +1043,9 @@ class HybridSound : HybridSoundSpec() {
 
     private fun startPlayTimer() {
         playTimer?.cancel()
-        playTimer = Timer()
-        playTimer?.scheduleAtFixedRate(object : TimerTask() {
+        val timer = Timer()
+        playTimer = timer
+        timer.scheduleAtFixedRate(object : TimerTask() {
             override fun run() {
                 try {
                     val playbackSnapshot = synchronized(mediaPlayerLock) {
@@ -1002,8 +1078,12 @@ class HybridSound : HybridSoundSpec() {
 
                     playbackSnapshot?.let { (generation, player, update) ->
                         handler.post {
+                            // An update queued before a pause must not reach the
+                            // listener after it, or the track looks resumed.
                             val isActive = synchronized(mediaPlayerLock) {
-                                playerGeneration == generation && mediaPlayer === player
+                                playerGeneration == generation &&
+                                    mediaPlayer === player &&
+                                    playTimer === timer
                             }
                             if (isActive) {
                                 playBackListener?.invoke(update)

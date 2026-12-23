@@ -263,7 +263,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             // Setup recording URL
             let fileURL: URL
             if let uri = uri {
-                fileURL = URL(fileURLWithPath: uri)
+                fileURL = self.localFileURL(from: uri)
                 print("🎙️ Using provided URI: \(uri)")
             } else {
                 let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -634,11 +634,15 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
         HybridSound.sessionQueue.async {
             if let recorder = self.audioRecorder, !recorder.isRecording {
-                recorder.record()
+                guard recorder.record() else {
+                    promise.reject(withError: RuntimeError.error(withMessage: "Failed to resume recording"))
+                    return
+                }
                 self.startRecordTimer(for: recorder)
                 promise.resolve(withResult: "Recorder resumed")
             } else {
-                promise.reject(withError: RuntimeError.error(withMessage: "Recorder is already recording"))
+                let message = self.audioRecorder == nil ? "Recorder is not recording" : "Recorder is already recording"
+                promise.reject(withError: RuntimeError.error(withMessage: message))
             }
         }
 
@@ -737,7 +741,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             DispatchQueue.global(qos: .userInitiated).async {
                 let player: AVAudioPlayer
                 do {
-                    player = try self.makePlayer(uri: uri)
+                    player = try self.makePlayer(uri: uri, httpHeaders: httpHeaders)
                 } catch let error as PlayerSetupError {
                     HybridSound.sessionQueue.async {
                         self.failPlayerStart(start, error.message)
@@ -766,7 +770,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
     // Creates a prepared player for a local file or a remote URL. Runs off
     // sessionQueue and touches no instance state.
-    private func makePlayer(uri: String?) throws -> AVAudioPlayer {
+    private func makePlayer(uri: String?, httpHeaders: [String: String]?) throws -> AVAudioPlayer {
         guard let uri = uri, !uri.isEmpty else {
             print("🎵 ❌ No URI provided")
             throw PlayerSetupError(message: "URI is required for playback")
@@ -782,26 +786,17 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 throw PlayerSetupError(message: "Invalid URL")
             }
             do {
-                let data = try Data(contentsOf: audioURL)
+                let data = try self.loadRemoteAudio(audioURL, headers: httpHeaders)
                 player = try AVAudioPlayer(data: data)
+            } catch let error as PlayerSetupError {
+                throw error
             } catch {
                 throw PlayerSetupError(message: error.localizedDescription)
             }
         } else {
             print("🎵 Detected local file")
             // Handle local file - check if file exists
-            let url: URL
-            if uri.hasPrefix("file://") {
-                print("🎵 URI has file:// prefix")
-                // Handle file:// URLs
-                url = URL(string: uri)!
-                print("🎵 Created URL from string: \(url)")
-            } else {
-                print("🎵 URI is plain path")
-                // Handle plain file paths
-                url = URL(fileURLWithPath: uri)
-                print("🎵 Created URL from file path: \(url)")
-            }
+            let url = self.localFileURL(from: uri)
 
             print("🎵 Final URL path: \(url.path)")
             print("🎵 Checking if file exists at path: \(url.path)")
@@ -834,6 +829,50 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         // finishPlayerStart() confirms the start is still current.
         player.enableRate = true
         return player
+    }
+
+    // Accepts plain paths and file:// URIs, such as the ones stopRecorder()
+    // returns. Before iOS 17, URL(string:) returns nil for a URI with
+    // unescaped spaces or non-ASCII characters, so those fall back to the path.
+    private func localFileURL(from uri: String) -> URL {
+        let scheme = "file://"
+        guard uri.hasPrefix(scheme) else { return URL(fileURLWithPath: uri) }
+        if let url = URL(string: uri), url.isFileURL { return url }
+        return URL(fileURLWithPath: String(uri.dropFirst(scheme.count)))
+    }
+
+    // The shared cache matches a response by URL only, so it could answer one
+    // user's request with audio loaded with another user's credentials.
+    private static let uncachedURLSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
+    // Blocks its caller until the download ends, so it runs off sessionQueue.
+    private func loadRemoteAudio(_ url: URL, headers: [String: String]?) throws -> Data {
+        guard let headers = headers, !headers.isEmpty else {
+            return try Data(contentsOf: url)
+        }
+        var request = URLRequest(url: url)
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+
+        var result: Result<Data, Error> = .failure(PlayerSetupError(message: "No response from server"))
+        let done = DispatchSemaphore(value: 0)
+        HybridSound.uncachedURLSession.dataTask(with: request) { data, response, error in
+            if let error = error {
+                result = .failure(error)
+            } else if let status = (response as? HTTPURLResponse)?.statusCode, !(200...299).contains(status) {
+                result = .failure(PlayerSetupError(message: "Server responded with HTTP status \(status)"))
+            } else if let data = data {
+                result = .success(data)
+            }
+            done.signal()
+        }.resume()
+        done.wait()
+        return try result.get()
     }
 
     // Installs and plays the start's player in one step on sessionQueue:
@@ -1090,11 +1129,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     }
 
     public func removePlayBackListener() throws {
-        print("🎵 Removing playback listener and stopping timer")
-        HybridSound.sessionQueue.async {
-            self.playBackListener = nil
-            self.stopPlayTimer()
-        }
+        HybridSound.sessionQueue.async { self.playBackListener = nil }
     }
 
     public func addPlaybackEndListener(callback: @escaping (PlaybackEndType) -> Void) throws {
@@ -1108,17 +1143,17 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // MARK: - Utility Methods
 
     public func mmss(secs: Double) throws -> String {
-        let totalSeconds = Int(secs)
+        let totalSeconds = safeInt(secs) ?? 0
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60
         return String(format: "%02d:%02d", minutes, seconds)
     }
 
     public func mmssss(milisecs: Double) throws -> String {
-        let totalSeconds = Int(milisecs / 1000)
+        let totalSeconds = safeInt(milisecs / 1000) ?? 0
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60
-        let milliseconds = Int(milisecs.truncatingRemainder(dividingBy: 1000)) / 10
+        let milliseconds = (safeInt(milisecs.truncatingRemainder(dividingBy: 1000)) ?? 0) / 10
         return String(format: "%02d:%02d:%02d", minutes, seconds, milliseconds)
     }
 
@@ -1221,10 +1256,34 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
             if let format = audioSets.AVFormatIDKeyIOS {
                 settings[AVFormatIDKey] = getAudioFormatID(from: format)
+                if format == .lpcm {
+                    applyLinearPCMSettings(audioSets, to: &settings)
+                }
             }
         }
 
         return settings
+    }
+
+    private func applyLinearPCMSettings(_ audioSets: AudioSet, to settings: inout [String: Any]) {
+        if let bitDepth = audioSets.AVLinearPCMBitDepthKeyIOS {
+            switch bitDepth {
+            case .bit8: settings[AVLinearPCMBitDepthKey] = 8
+            case .bit16: settings[AVLinearPCMBitDepthKey] = 16
+            case .bit24: settings[AVLinearPCMBitDepthKey] = 24
+            case .bit32: settings[AVLinearPCMBitDepthKey] = 32
+            default: break
+            }
+        }
+        if let isBigEndian = audioSets.AVLinearPCMIsBigEndianKeyIOS {
+            settings[AVLinearPCMIsBigEndianKey] = isBigEndian
+        }
+        if let isFloat = audioSets.AVLinearPCMIsFloatKeyIOS {
+            settings[AVLinearPCMIsFloatKey] = isFloat
+        }
+        if let isNonInterleaved = audioSets.AVLinearPCMIsNonInterleavedIOS {
+            settings[AVLinearPCMIsNonInterleaved] = isNonInterleaved
+        }
     }
 
     private func mapToAVAudioQuality(_ quality: AVEncoderAudioQualityIOSType) -> Int {
@@ -1380,9 +1439,8 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     private func playTimerTick(run: Int) {
         // First check if we should stop the timer
         guard run == self.playbackRun,
-              let player = self.audioPlayer,
-              let listener = self.playBackListener else {
-            print("🎵 Play timer callback: stopping timer - run ended, or player or listener is nil")
+              let player = self.audioPlayer else {
+            print("🎵 Play timer callback: stopping timer - run ended or player is nil")
             self.stopPlayTimer(run: run)
             return
         }
@@ -1400,14 +1458,19 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
             print("🎵 Play timer callback: player stopped, stopping timer")
 
-            // Send final callback if duration is available
-            if player.duration > 0 {
+            // Send final callback if duration is available. Without a playback
+            // listener the finish callback reports the end instead.
+            if self.playBackListener != nil && player.duration > 0 {
                 self.emitPlaybackEndEvents(run: run, durationMs: player.duration * 1000)
             }
 
             self.stopPlayTimer(run: run)
             return
         }
+
+        // Keep ticking without a listener: one added after playback started
+        // must still receive updates.
+        guard let listener = self.playBackListener else { return }
 
         let currentTime = player.currentTime * 1000 // Convert to ms
         let duration = player.duration * 1000 // Convert to ms
@@ -1636,6 +1699,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             if release {
                 HybridSound.releaseSharedAudioSessionIfIdleOnQueue()
             }
+            // The app may keep the disposed object, which would otherwise keep
+            // everything its listeners capture.
+            self.recordBackListener = nil
+            self.playBackListener = nil
+            self.playbackEndListener = nil
         }
     }
 

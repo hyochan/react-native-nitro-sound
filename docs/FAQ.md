@@ -42,3 +42,4 @@ On Android, `startRecorder()`, `stopRecorder()`, `pauseRecorder()` and `resumeRe
 - A `stopRecorder()` made right after `startRecorder()` waits for that start, including the check. It then stops the recording and resolves with its file path, or resolves with `"recorder already stopped"` if the start failed. If the recording is too short to hold any audio yet, Android's `MediaRecorder` cannot finish the file, and `stopRecorder()` rejects with its `stop failed` error. (On iOS, such a stop cancels the pending start instead.)
 - A new `startRecorder()` on the same instance stops and releases the recording that instance was making, so an earlier recorder no longer keeps holding the microphone.
 - Several `stopRecorder()` calls made after a recording all resolve with the same file path.
+- `dispose()` ends a recording in progress and frees the microphone. A `startRecorder()` that is still pending runs first and is then stopped.
