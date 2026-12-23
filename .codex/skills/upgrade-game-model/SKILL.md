@@ -87,6 +87,9 @@ result to `assets/probe-server.mjs`, which serves test audio on localhost.
    start the next build. Running them together exhausts the maintainer's Mac.
 2. Run `node .codex/skills/upgrade-game-model/assets/probe-server.mjs <log>`.
    On Android, run `adb reverse` for ports 8081 and 8099.
+   Start the emulator with `-no-audio` when host audio makes it hang, and run
+   `adb shell settings put global hide_error_dialogs 1` on it, so a system
+   "isn't responding" dialog cannot cover the app during the regression flow.
 3. Copy the probe over `example/src/App.tsx`, start Metro, launch the app, and
    compare the log with the expectations written beside each check.
 4. Add a check for every new native finding, and run it against the old native
