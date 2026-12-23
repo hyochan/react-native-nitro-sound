@@ -1,0 +1,255 @@
+// Temporary replacement for example/src/App.tsx that checks native behavior the
+// unit tests cannot reach. The comment above each check states the expected line.
+// See ../SKILL.md. Never commit it as the example app.
+import { useEffect, useState } from 'react';
+import { PermissionsAndroid, Platform, ScrollView, Text } from 'react-native';
+import {
+  AVLinearPCMBitDepthKeyIOSType,
+  createSound,
+} from 'react-native-nitro-sound';
+
+const BASE = 'http://localhost:8099';
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const post = (line: string) =>
+  fetch(`${BASE}/log`, { method: 'POST', body: line }).catch(() => {});
+
+const firstLine = (error: any) =>
+  String(error?.message ?? error).split('\n')[0];
+
+const settle = (promise: Promise<unknown>) =>
+  promise.then(
+    (value) => `RESOLVED ${value}`,
+    (error) => `REJECTED ${firstLine(error)}`
+  );
+
+async function run(log: (line: string) => void) {
+  const check = async (name: string, body: () => Promise<string>) => {
+    try {
+      log(`${name}: ${await body()}`);
+    } catch (error) {
+      log(`${name}: THREW ${firstLine(error)}`);
+    }
+  };
+
+  // 00:00 00:00:00 00:00:00
+  await check('time format', async () => {
+    const sound = createSound();
+    return `${sound.mmss(NaN)} ${sound.mmssss(NaN)} ${sound.mmssss(Infinity)}`;
+  });
+
+  // REJECTED twice
+  await check('pause and resume without a recording', async () => {
+    const sound = createSound();
+    return `${await settle(sound.pauseRecorder())} | ${await settle(sound.resumeRecorder())}`;
+  });
+
+  // REJECTED | REJECTED | RESOLVED
+  await check('http headers', async () => {
+    const sound = createSound();
+    const url = `${BASE}/secret.wav`;
+    const missing = await settle(sound.startPlayer(url));
+    const wrong = await settle(sound.startPlayer(url, { 'X-Token': 'bad' }));
+    const sent = await settle(sound.startPlayer(url, { 'X-Token': 'ok' }));
+    sound.dispose();
+    return `${missing} | ${wrong} | ${sent}`;
+  });
+
+  // first and again above 0, quiet=true
+  await check('listener added after the start', async () => {
+    const sound = createSound();
+    let events = 0;
+    const listener = () => {
+      events++;
+    };
+    await sound.startPlayer(`${BASE}/a.wav`);
+    await sleep(400);
+    sound.addPlayBackListener(listener);
+    await sleep(800);
+    sound.removePlayBackListener();
+    await sleep(100);
+    const first = events;
+    await sleep(300);
+    const quiet = events === first;
+    sound.addPlayBackListener(listener);
+    await sleep(400);
+    sound.dispose();
+    return `first=${first} quiet=${quiet} again=${events - first}`;
+  });
+
+  // eventsWhilePaused=0, rate close to 2
+  await check('speed set while paused', async () => {
+    const sound = createSound();
+    let position = 0;
+    let events = 0;
+    sound.addPlayBackListener((event) => {
+      position = event.currentPosition;
+      events++;
+    });
+    await sound.startPlayer(`${BASE}/a.wav`);
+    await sleep(600);
+    await sound.pausePlayer();
+    await sleep(150);
+    const pausedAt = position;
+    events = 0;
+    await sound.setPlaybackSpeed(2);
+    await sleep(700);
+    const eventsWhilePaused = events;
+    await sound.resumePlayer();
+    const resumedAt = Date.now();
+    await sleep(1000);
+    const rate = (position - pausedAt) / (Date.now() - resumedAt);
+    sound.dispose();
+    return `eventsWhilePaused=${eventsWhilePaused} rate=${rate.toFixed(2)}`;
+  });
+
+  // REJECTED
+  await check('dispose while loading', async () => {
+    const sound = createSound();
+    const started = settle(sound.startPlayer(`${BASE}/slow.wav`));
+    await sleep(200);
+    sound.dispose();
+    return started;
+  });
+
+  // eventsWhilePaused=0, end about 700 above pausedAt, REJECTED twice
+  let recording = '';
+  await check('record, pause and resume', async () => {
+    const sound = createSound();
+    let position = 0;
+    let events = 0;
+    sound.addRecordBackListener((event) => {
+      position = event.currentPosition;
+      events++;
+    });
+    await sound.startRecorder();
+    await sleep(1000);
+    await sound.pauseRecorder();
+    const pausedAt = position;
+    events = 0;
+    const pausedTwice = await settle(sound.pauseRecorder());
+    await sleep(1000);
+    const eventsWhilePaused = events;
+    await sound.resumeRecorder();
+    const resumedTwice = await settle(sound.resumeRecorder());
+    await sleep(700);
+    const end = position;
+    recording = await sound.stopRecorder();
+    sound.dispose();
+    return `pausedAt=${Math.round(pausedAt)} eventsWhilePaused=${eventsWhilePaused} end=${Math.round(end)} | ${pausedTwice} | ${resumedTwice}`;
+  });
+
+  // eventsWhilePaused=0
+  await check('pause right after the start', async () => {
+    const sound = createSound();
+    let events = 0;
+    sound.addRecordBackListener(() => {
+      events++;
+    });
+    await sound.startRecorder();
+    await sound.pauseRecorder();
+    events = 0;
+    await sleep(700);
+    const eventsWhilePaused = events;
+    await sound.resumeRecorder();
+    await sleep(400);
+    await sound.stopRecorder();
+    sound.dispose();
+    return `eventsWhilePaused=${eventsWhilePaused}`;
+  });
+
+  // RESOLVED three times
+  await check('file URI with a space and non-ASCII text', async () => {
+    const sound = createSound();
+    const uri = recording.replace(/[^/]*$/, 'my probe 녹음.m4a');
+    const started = await settle(sound.startRecorder(uri));
+    await sleep(900);
+    const stopped = await settle(sound.stopRecorder());
+    const played = await settle(sound.startPlayer(uri));
+    sound.dispose();
+    return `${started} | ${stopped} | ${played}`;
+  });
+
+  // record=true play=true
+  await check('zero subscription duration', async () => {
+    const sound = createSound();
+    let recordEvents = 0;
+    let playEvents = 0;
+    sound.setSubscriptionDuration(0);
+    sound.addRecordBackListener(() => {
+      recordEvents++;
+    });
+    sound.addPlayBackListener(() => {
+      playEvents++;
+    });
+    await sound.startRecorder();
+    await sleep(500);
+    await sound.stopRecorder();
+    await sound.startPlayer(`${BASE}/a.wav`);
+    await sleep(300);
+    sound.dispose();
+    return `record=${recordEvents > 0} play=${playEvents > 0}`;
+  });
+
+  // `afinfo` on the file must report 24-bit PCM
+  if (Platform.OS === 'ios') {
+    await check('24-bit PCM', async () => {
+      const sound = createSound();
+      await sound.startRecorder(recording.replace(/[^/]*$/, 'probe24.wav'), {
+        AVFormatIDKeyIOS: 'lpcm',
+        AVLinearPCMBitDepthKeyIOS: AVLinearPCMBitDepthKeyIOSType.bit24,
+      });
+      await sleep(600);
+      const uri = await sound.stopRecorder();
+      sound.dispose();
+      return uri;
+    });
+  }
+
+  // During the first wait `adb shell dumpsys audio` lists an active recording
+  // session for sound.example, and during the second wait it must not.
+  await check('dispose while recording', async () => {
+    const sound = createSound();
+    await sound.startRecorder();
+    log('HOLD recording');
+    await sleep(6000);
+    sound.dispose();
+    log('HOLD disposed');
+    await sleep(6000);
+    const next = createSound();
+    const started = await settle(next.startRecorder());
+    await sleep(500);
+    const stopped = await settle(next.stopRecorder());
+    next.dispose();
+    return `${started} | ${stopped}`;
+  });
+
+  log('DONE');
+}
+
+export default function App() {
+  const [lines, setLines] = useState<string[]>([]);
+
+  useEffect(() => {
+    const start = async () => {
+      if (Platform.OS === 'android') {
+        await PermissionsAndroid.request('android.permission.RECORD_AUDIO');
+      }
+      await run((line) => {
+        post(`[${Platform.OS}] ${line}`);
+        setLines((previous) => [...previous, line]);
+      });
+    };
+    start();
+  }, []);
+
+  return (
+    <ScrollView>
+      {lines.map((line) => (
+        <Text key={line}>{line}</Text>
+      ))}
+    </ScrollView>
+  );
+}

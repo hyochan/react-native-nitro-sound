@@ -18,8 +18,7 @@ Use the branch → PR flow in `.claude/commands/commit.md` instead, then
 The change qualifies only when every touched path is one of:
 
 - user documentation: `README.md`, `docs/`, `CONTRIBUTING.md`,
-  `CODE_OF_CONDUCT.md`, `issue_template.md`, and release-note prose in
-  `CHANGELOG.md`;
+  `CODE_OF_CONDUCT.md`, and release-note prose in `CHANGELOG.md`;
 - agent instructions and context: `AGENTS.md`, `CLAUDE.md`, and
   `knowledge/_claude-context/`;
 - agent workflows: `.codex/skills/`, `.codex/scripts/install-skills.sh`,
@@ -114,8 +113,8 @@ never pass `--no-verify`.
 
 1. Verify `HEAD` equals `origin/main` and the worktree is clean, so the Source
    Control panel is left empty.
-2. Every push to `main` runs `CI`, `CI - iOS`, `CI - Android`, `CI - Web`, and
-   `deploy-web`. Wait for the runs on the pushed SHA and report their
+2. Every push to `main` runs `CI`, which includes the iOS, Android, and Web
+   builds, and `deploy-web`. Wait for the runs on the pushed SHA and report their
    conclusions. A runner cancellation with no failed step is infrastructure,
    not a regression, but say which run it was.
 3. Report the commit SHA, the files changed, the checks run with their results,

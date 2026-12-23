@@ -91,3 +91,6 @@ e2e/artifacts/
 # AI agents: ignore local settings, keep shared Claude/Codex skills committed
 .claude/settings.local.json
 .claude/*.local.*
+
+# Web example build (deploy-web.yml builds its own)
+example/dist/

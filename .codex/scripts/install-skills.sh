@@ -18,7 +18,8 @@ for skill in \
   review-pr \
   review-self \
   loop-review \
-  loop-review-self; do
+  loop-review-self \
+  upgrade-game-model; do
   skill_source="$repo_root/.codex/skills/$skill"
   if [[ ! -d "$skill_source" ]]; then
     echo "Missing canonical Codex skill: $skill_source" >&2

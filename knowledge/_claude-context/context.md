@@ -15,7 +15,8 @@ example app for iOS, Android, and browsers.
 - Contract: `src/specs/Sound.nitro.ts`
 - TypeScript factory and legacy singleton: `src/index.tsx`
 - Web implementation: `src/index.web.tsx`
-- Hooks: `src/useSound*.ts` and `src/useSoundRecorder*.ts`
+- Hooks: `src/useSound*.ts` and `src/useSoundRecorder*.ts`, sharing instance
+  ownership through `src/utils/useSoundInstance.ts`
 - iOS: `ios/Sound.swift` using AVFoundation
 - Android: `android/src/main/java/com/margelo/nitro/audiorecorderplayer/Sound.kt`
 - Generated bindings: `nitrogen/generated/**`; regenerate, never hand-edit
@@ -27,7 +28,7 @@ regenerated before native builds or publication.
 
 ## Current Package Baseline
 
-- Library version: `0.2.22`
+- Library version: `0.2.26`
 - Package manager: Yarn `4.18.0`
 - Node baseline: `.nvmrc` `22.23.5`; package engines `>=22.21.0`
 - React Native Nitro Modules: development `0.37.2`, peer `>=0.37.2`
@@ -94,6 +95,8 @@ single promise settlement, and exactly one terminal playback transition.
 
 - Uses `MediaRecorder` and `MediaPlayer` with promise-based operations and
   listener timers.
+- `dispose()` must stop the recorder, player, and timers before calling
+  `super.dispose()`; the Nitro base class only releases the C++ part.
 - Verify `RECORD_AUDIO`, MediaPlayer state safety, audio focus/lifecycle, and
   cleanup for runtime changes.
 - CI generates Nitrogen bindings and builds the arm64-v8a example through the
@@ -101,7 +104,8 @@ single promise settlement, and exactly one terminal playback transition.
 
 ### Web
 
-- Uses browser `MediaRecorder`, `Audio`, Blob/object URLs, and timers.
+- Uses browser `MediaRecorder`, `Audio`, Blob/object URLs, and timers, plus an
+  `AnalyserNode` for metering.
 - Verify MIME fallback support, permission errors, timer cleanup, duration
   units, object URL lifecycle, and playback-end behavior in a real browser.
 
@@ -128,6 +132,7 @@ single promise settlement, and exactly one terminal playback transition.
 - Git publication: `/commit`
 - Safe synchronization: `$rebase-main`
 - Final review: `$review-self`
+- Whole-repository pass after a new model: `$upgrade-game-model`
 
 Keep workflow-only edits local unless the user explicitly requests GitHub
 publication.

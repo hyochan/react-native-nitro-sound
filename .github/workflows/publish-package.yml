@@ -42,12 +42,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           registry-url: 'https://registry.npmjs.org'
@@ -89,7 +89,6 @@ jobs:
         run: |
           NEW_VERSION="${{ steps.bump.outputs.version }}"
           DATE=$(date -u +"%Y-%m-%d")
-          NOTES=$(cat /tmp/release-notes.md)
 
           # Prepend new entry to CHANGELOG.md
           {
@@ -147,7 +146,7 @@ jobs:
 
       - name: Create GitHub Release
         if: ${{ github.event.inputs.create_release == 'true' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.bump.outputs.version }}
           name: ${{ steps.bump.outputs.version }}
