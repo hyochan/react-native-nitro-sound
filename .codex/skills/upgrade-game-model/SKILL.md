@@ -88,9 +88,11 @@ result to `assets/probe-server.mjs`, which serves test audio on localhost. It
 starts recording as soon as it launches, so run it only with the permission
 described above.
 
-1. Build the example app in Debug and install it on your own simulator or
-   emulator. Take one platform at a time, and shut its device down before you
-   start the next build. Running them together exhausts the maintainer's Mac.
+1. Build the example app in Debug and install it on a simulator or emulator that
+   you created for this pass, or on one where `sound.example` is not installed
+   yet. Step 5 deletes the app with all its data. Take one platform at a time,
+   and shut its device down before you start the next build. Running them
+   together exhausts the maintainer's Mac.
 2. Run `node .codex/skills/upgrade-game-model/assets/probe-server.mjs <log>`
    with a new log file for each run. Each launch adds a `START` line, so read
    only the lines after the last one. On Android, run `adb reverse` for ports

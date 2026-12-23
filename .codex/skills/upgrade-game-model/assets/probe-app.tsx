@@ -247,8 +247,12 @@ async function run(log: (line: string) => void) {
       if (!recording)
         throw new Error('BLOCKED, no recording to derive it from');
       const sound = createSound();
+      // A plain path, so that only the format is tested here.
+      const path = decodeURI(recording)
+        .replace('file://', '')
+        .replace(/[^/]*$/, 'probe24.wav');
       await must(
-        sound.startRecorder(recording.replace(/[^/]*$/, 'probe24.wav'), {
+        sound.startRecorder(path, {
           AVFormatIDKeyIOS: 'lpcm',
           AVLinearPCMBitDepthKeyIOS: AVLinearPCMBitDepthKeyIOSType.bit24,
         })
@@ -284,6 +288,7 @@ export default function App() {
 
   useEffect(() => {
     const start = async () => {
+      post(`[${Platform.OS}] START ${new Date().toISOString()}`);
       if (Platform.OS === 'android') {
         const permission = await PermissionsAndroid.request(
           'android.permission.RECORD_AUDIO'
@@ -293,7 +298,6 @@ export default function App() {
           return;
         }
       }
-      post(`[${Platform.OS}] START ${new Date().toISOString()}`);
       await run((line) => {
         post(`[${Platform.OS}] ${line}`);
         setLines((previous) => [...previous, line]);

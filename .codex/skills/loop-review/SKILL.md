@@ -123,8 +123,14 @@ Gitdog review with an `@gitdogai review` PR comment only when Gitdog has already
 reviewed this PR; never post trigger noise on a no-op poll. A cancelled job
 with no failed step, such as a runner timeout, is infrastructure: rerun it. If
 no runner picks it up again, start that platform's `ci-ios.yml`,
-`ci-android.yml`, or `ci-web.yml` on the branch with `gh workflow run`, confirm
-that the run's `headSha` is the reviewed head, and say which run you used.
+`ci-android.yml`, or `ci-web.yml` with `gh workflow run`. A dispatched run
+builds the branch itself, not its merge with main, so first make sure that the
+reviewed head contains the current `main` head. For a branch that exists only in
+a fork, first reread its changes to workflows, scripts, and dependencies, since
+they run with this repository's access. Then push the reviewed commit unchanged
+to a temporary branch here, start the workflow on that branch, and delete the
+branch afterward. Confirm that the run's `headSha` is the reviewed head, and say
+which run you used.
 
 Clean means all of the following hold for the same head SHA, judged by the
 rules on the merge base when the branch edits them:
