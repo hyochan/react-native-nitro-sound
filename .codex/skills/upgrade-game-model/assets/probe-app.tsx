@@ -13,8 +13,13 @@ const BASE = 'http://localhost:8099';
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const post = (line: string) =>
-  fetch(`${BASE}/log`, { method: 'POST', body: line }).catch(() => {});
+// One request at a time, so the log keeps the order of the calls.
+let lastPost: Promise<unknown> = Promise.resolve();
+const post = (line: string) => {
+  lastPost = lastPost
+    .then(() => fetch(`${BASE}/log`, { method: 'POST', body: line }))
+    .catch(() => {});
+};
 
 const firstLine = (error: any) =>
   String(error?.message ?? error).split('\n')[0];
