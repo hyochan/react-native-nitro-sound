@@ -1,5 +1,23 @@
 # Changelogs
 
+## [0.2.27] — 2026-12-23
+
+
+### 🐛 Bug Fixes
+
+- correct native, web and hook defects ([#905](https://github.com/hyochan/react-native-nitro-sound/pull/905))
+
+### 📦 Dependency Updates
+
+1 dependency bump(s) — see the [full diff](https://github.com/hyochan/react-native-nitro-sound/compare/0.2.26...0.2.27) for details.
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.26...0.2.27
+
+---
+
+
 ## [0.2.26] — 2026-12-22
 
 
