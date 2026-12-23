@@ -19,6 +19,8 @@ const post = (line: string) =>
 const firstLine = (error: any) =>
   String(error?.message ?? error).split('\n')[0];
 
+const SETTLE_LIMIT_MS = 90000;
+
 // A call that never settles is a result too, and must not block the next checks.
 const settle = (promise: Promise<unknown>) =>
   Promise.race([
@@ -26,11 +28,18 @@ const settle = (promise: Promise<unknown>) =>
       (value) => `RESOLVED ${value}`,
       (error) => `REJECTED ${firstLine(error)}`
     ),
-    sleep(90000).then(() => 'NEVER SETTLED'),
+    sleep(SETTLE_LIMIT_MS).then(() => 'NEVER SETTLED'),
   ]);
 
-// Above the three settle() limits that one check can wait for in a row.
-const CHECK_LIMIT_MS = 300000;
+// For a call that the rest of its check needs: throws when the call does not
+// settle, so the check ends there and starts no more native work.
+const must = <T,>(promise: Promise<T>) =>
+  Promise.race([
+    promise,
+    sleep(SETTLE_LIMIT_MS).then((): never => {
+      throw new Error('NEVER SETTLED');
+    }),
+  ]);
 
 async function run(log: (line: string) => void) {
   const sounds: ReturnType<typeof createNativeSound>[] = [];
@@ -42,11 +51,7 @@ async function run(log: (line: string) => void) {
 
   const check = async (name: string, body: () => Promise<string>) => {
     try {
-      const result = await Promise.race([
-        body(),
-        sleep(CHECK_LIMIT_MS).then(() => 'NEVER FINISHED'),
-      ]);
-      log(`${name}: ${result}`);
+      log(`${name}: ${await body()}`);
     } catch (error) {
       log(`${name}: THREW ${firstLine(error)}`);
     } finally {
@@ -92,7 +97,7 @@ async function run(log: (line: string) => void) {
     const listener = () => {
       events++;
     };
-    await sound.startPlayer(`${BASE}/a.wav`);
+    await must(sound.startPlayer(`${BASE}/a.wav`));
     await sleep(400);
     sound.addPlayBackListener(listener);
     await sleep(800);
@@ -115,16 +120,16 @@ async function run(log: (line: string) => void) {
       position = event.currentPosition;
       events++;
     });
-    await sound.startPlayer(`${BASE}/a.wav`);
+    await must(sound.startPlayer(`${BASE}/a.wav`));
     await sleep(600);
-    await sound.pausePlayer();
+    await must(sound.pausePlayer());
     await sleep(150);
     const pausedAt = position;
     events = 0;
-    await sound.setPlaybackSpeed(2);
+    await must(sound.setPlaybackSpeed(2));
     await sleep(700);
     const eventsWhilePaused = events;
-    await sound.resumePlayer();
+    await must(sound.resumePlayer());
     const resumedAt = Date.now();
     await sleep(1000);
     const rate = (position - pausedAt) / (Date.now() - resumedAt);
@@ -150,19 +155,19 @@ async function run(log: (line: string) => void) {
       position = event.currentPosition;
       events++;
     });
-    await sound.startRecorder();
+    await must(sound.startRecorder());
     await sleep(1000);
-    await sound.pauseRecorder();
+    await must(sound.pauseRecorder());
     const pausedAt = position;
     events = 0;
     const pausedTwice = await settle(sound.pauseRecorder());
     await sleep(1000);
     const eventsWhilePaused = events;
-    await sound.resumeRecorder();
+    await must(sound.resumeRecorder());
     const resumedTwice = await settle(sound.resumeRecorder());
     await sleep(700);
     const end = position;
-    recording = await sound.stopRecorder();
+    recording = await must(sound.stopRecorder());
     return `pausedAt=${Math.round(pausedAt)} eventsWhilePaused=${eventsWhilePaused} end=${Math.round(end)} | ${pausedTwice} | ${resumedTwice}`;
   });
 
@@ -173,14 +178,14 @@ async function run(log: (line: string) => void) {
     sound.addRecordBackListener(() => {
       events++;
     });
-    await sound.startRecorder();
-    await sound.pauseRecorder();
+    await must(sound.startRecorder());
+    await must(sound.pauseRecorder());
     events = 0;
     await sleep(700);
     const eventsWhilePaused = events;
-    await sound.resumeRecorder();
+    await must(sound.resumeRecorder());
     await sleep(400);
-    await sound.stopRecorder();
+    await must(sound.stopRecorder());
     return `eventsWhilePaused=${eventsWhilePaused}`;
   });
 
@@ -192,7 +197,7 @@ async function run(log: (line: string) => void) {
       settle(promise).then((result) =>
         order.push(`${name} ${result.replace(/^(RESOLVED).*/, '$1')}`)
       );
-    await sound.startRecorder();
+    await must(sound.startRecorder());
     await sleep(500);
     const calls = [
       track('pause', sound.pauseRecorder()),
@@ -207,6 +212,7 @@ async function run(log: (line: string) => void) {
   // RESOLVED three times
   await check('file URI with a space and non-ASCII text', async () => {
     const sound = createSound();
+    if (!recording) throw new Error('BLOCKED, no recording to derive it from');
     const uri = recording.replace(/[^/]*$/, 'my probe 녹음.m4a');
     const started = await settle(sound.startRecorder(uri));
     await sleep(900);
@@ -227,10 +233,10 @@ async function run(log: (line: string) => void) {
     sound.addPlayBackListener(() => {
       playEvents++;
     });
-    await sound.startRecorder();
+    await must(sound.startRecorder());
     await sleep(500);
-    await sound.stopRecorder();
-    await sound.startPlayer(`${BASE}/a.wav`);
+    await must(sound.stopRecorder());
+    await must(sound.startPlayer(`${BASE}/a.wav`));
     await sleep(300);
     return `record=${recordEvents > 0} play=${playEvents > 0}`;
   });
@@ -238,13 +244,17 @@ async function run(log: (line: string) => void) {
   // `afinfo` on the file must report 24-bit PCM
   if (Platform.OS === 'ios') {
     await check('24-bit PCM', async () => {
+      if (!recording)
+        throw new Error('BLOCKED, no recording to derive it from');
       const sound = createSound();
-      await sound.startRecorder(recording.replace(/[^/]*$/, 'probe24.wav'), {
-        AVFormatIDKeyIOS: 'lpcm',
-        AVLinearPCMBitDepthKeyIOS: AVLinearPCMBitDepthKeyIOSType.bit24,
-      });
+      await must(
+        sound.startRecorder(recording.replace(/[^/]*$/, 'probe24.wav'), {
+          AVFormatIDKeyIOS: 'lpcm',
+          AVLinearPCMBitDepthKeyIOS: AVLinearPCMBitDepthKeyIOSType.bit24,
+        })
+      );
       await sleep(600);
-      const uri = await sound.stopRecorder();
+      const uri = await must(sound.stopRecorder());
       return uri;
     });
   }
@@ -253,7 +263,7 @@ async function run(log: (line: string) => void) {
   // session for sound.example, and during the second wait it must not.
   await check('dispose while recording', async () => {
     const sound = createSound();
-    await sound.startRecorder();
+    await must(sound.startRecorder());
     log('HOLD recording');
     await sleep(6000);
     sound.dispose();
@@ -275,8 +285,15 @@ export default function App() {
   useEffect(() => {
     const start = async () => {
       if (Platform.OS === 'android') {
-        await PermissionsAndroid.request('android.permission.RECORD_AUDIO');
+        const permission = await PermissionsAndroid.request(
+          'android.permission.RECORD_AUDIO'
+        );
+        if (permission !== 'granted') {
+          post(`[android] BLOCKED, microphone permission is ${permission}`);
+          return;
+        }
       }
+      post(`[${Platform.OS}] START ${new Date().toISOString()}`);
       await run((line) => {
         post(`[${Platform.OS}] ${line}`);
         setLines((previous) => [...previous, line]);

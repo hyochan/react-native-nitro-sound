@@ -1,7 +1,7 @@
 // Serves test audio to probe-app.tsx and records its results. It listens only on
 // localhost and must never run anything that arrives in a request.
 //
-// Usage: node probe-server.mjs <log-file>
+// Usage: node probe-server.mjs <new-log-file>
 import fs from 'node:fs';
 import http from 'node:http';
 
@@ -10,7 +10,6 @@ if (!logFile) {
   console.error('Usage: node probe-server.mjs <log-file>');
   process.exit(2);
 }
-fs.writeFileSync(logFile, '');
 
 const SAMPLE_RATE = 16000;
 const SECONDS = 6;
@@ -76,4 +75,9 @@ http
       }
     });
   })
-  .listen(8099, '127.0.0.1', () => console.log('Probe server on port 8099'));
+  .listen(8099, '127.0.0.1', () => {
+    // Created only now and never overwritten, so neither a second server nor a
+    // later run can erase or mix into the results of an earlier one.
+    fs.writeFileSync(logFile, '', { flag: 'wx' });
+    console.log('Probe server on port 8099');
+  });

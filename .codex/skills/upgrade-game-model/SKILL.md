@@ -15,9 +15,13 @@ not look for any.
 ## Authority
 
 One invocation authorizes the whole pass without further questions: edits,
-commits, topic branches, pull requests, short recordings on virtual devices, and
-squash merges that meet the gates below. It does not authorize:
+commits, topic branches, pull requests, and squash merges that meet the gates
+below. It does not authorize:
 
+- recording audio, also on a virtual device. An iOS Simulator records through
+  the Mac's own microphone. Unless the same request already allows it, ask once
+  at the start of the pass, naming the probe and the regression flow, and
+  continue with the work that needs no recording while you wait;
 - an npm release, unless the same request asks for one;
 - running anything on a physical device, or on a simulator or emulator that
   another project or session is using;
@@ -80,21 +84,28 @@ preferences and guesses. For each one you keep:
 ### Native probe
 
 `assets/probe-app.tsx` calls the library on a virtual device and reports each
-result to `assets/probe-server.mjs`, which serves test audio on localhost.
+result to `assets/probe-server.mjs`, which serves test audio on localhost. It
+starts recording as soon as it launches, so run it only with the permission
+described above.
 
 1. Build the example app in Debug and install it on your own simulator or
    emulator. Take one platform at a time, and shut its device down before you
    start the next build. Running them together exhausts the maintainer's Mac.
-2. Run `node .codex/skills/upgrade-game-model/assets/probe-server.mjs <log>`.
-   On Android, run `adb reverse` for ports 8081 and 8099.
-   Start the emulator with `-no-audio` when host audio makes it hang, and run
-   `adb shell settings put global hide_error_dialogs 1` on it, so a system
+2. Run `node .codex/skills/upgrade-game-model/assets/probe-server.mjs <log>`
+   with a new log file for each run. Each launch adds a `START` line, so read
+   only the lines after the last one. On Android, run `adb reverse` for ports
+   8081 and 8099, start the emulator with `-no-audio` when host audio makes it hang, and
+   run `adb shell settings put global hide_error_dialogs 1` on it, so a system
    "isn't responding" dialog cannot cover the app during the regression flow.
 3. Copy the probe over `example/src/App.tsx`, start Metro, launch the app, and
    compare the log with the expectations written beside each check.
 4. Add a check for every new native finding, and run it against the old native
    code too.
-5. Restore `example/src/App.tsx` before you commit.
+5. Delete the recordings after every run, also an interrupted one, by
+   uninstalling the app: `xcrun simctl uninstall <udid> sound.example` or
+   `adb -s <serial> uninstall sound.example`. Confirm that `simctl
+get_app_container` or `adb shell pm path` no longer finds it.
+6. Restore `example/src/App.tsx` before you commit.
 
 The server must only serve audio and record results. Never let it run a command
 that arrives in a request; read system state from your own shell instead.
