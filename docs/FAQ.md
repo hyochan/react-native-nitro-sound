@@ -38,7 +38,7 @@ iOS pauses playback and recording when something interrupts the audio session, f
 - Playback does not report its end. `addPlaybackEndListener()` fires only when the track really finishes. Call `resumePlayer()` to continue from the same position, or `stopPlayer()` to give the audio session back.
 - A recording keeps what it has recorded. Call `resumeRecorder()` to continue in the same file, or `stopRecorder()` to finish it.
 
-Nothing restarts on its own, and no event reports the interruption, so `state.isPlaying` and `state.isRecording` of the hooks keep their last value. Progress updates stop until you resume.
+Nothing restarts on its own, and no event reports the interruption, so `state.isPlaying` and `state.isRecording` of the hooks keep their last value. Progress updates stop until you resume. If a screen enables its Resume button only while `state.isPlaying` is `false`, call `pausePlayer()` when the app becomes active again after an interruption: it resolves for an interrupted player and updates the state.
 
 ## Android: recording while another app uses the microphone (#614)
 
