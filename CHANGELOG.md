@@ -1,5 +1,27 @@
 # Changelogs
 
+## [0.2.28] — 2026-12-24
+
+
+### 🐛 Bug Fixes
+
+- treat an interruption as a pause ([#909](https://github.com/hyochan/react-native-nitro-sound/pull/909))
+
+### ✨ New Features
+
+- add isRecordingPaused to the hook states ([#908](https://github.com/hyochan/react-native-nitro-sound/pull/908))
+
+### 📦 Dependency Updates
+
+1 dependency bump(s) — see the [full diff](https://github.com/hyochan/react-native-nitro-sound/compare/0.2.27...0.2.28) for details.
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.27...0.2.28
+
+---
+
+
 ## [0.2.27] — 2026-12-23
 
 
