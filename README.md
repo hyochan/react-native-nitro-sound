@@ -419,7 +419,9 @@ export function Player() {
 }
 ```
 
-`useSoundWithStates()` renders on every progress update. To handle progress without rendering, use `useSound()` and its `onRecord`, `onPlayback` and `onPlaybackEnd` callbacks; its `state` holds only `isRecording` and `isPlaying`. `useSoundRecorder()` and `useSoundRecorderWithStates()` are the same pair for recording only. After `pauseRecorder()`, `isRecording` is `false` in `useSound()`, while the two `WithStates` hooks keep its last value: `true` once the first progress update has arrived.
+`useSoundWithStates()` renders on every progress update. To handle progress without rendering, use `useSound()` and its `onRecord`, `onPlayback` and `onPlaybackEnd` callbacks; its `state` holds only `isRecording`, `isRecordingPaused` and `isPlaying`. `useSoundRecorder()` and `useSoundRecorderWithStates()` are the same pair for recording only.
+
+To tell a paused recording from a stopped one, read `state.isRecordingPaused`. All three hooks with a `state` set it to `true` after `pauseRecorder()` and to `false` after `resumeRecorder()`, `stopRecorder()` or a new start. Do not use `isRecording` for this: after `pauseRecorder()` it is `false` in `useSound()`, while the two `WithStates` hooks keep its last value, `true` once the first progress update has arrived.
 
 > Note: The default export remains a singleton for backward compatibility. Prefer `createSound()` and `useSound()` for new code and multiple instances.
 

@@ -85,6 +85,7 @@ export function SoundHookStatesScreen({ onBack }: { onBack: () => void }) {
     }
   };
 
+  const canPause = state.isRecording && !state.isRecordingPaused;
   const durTxt = mmssss(Math.floor(state.playback.duration || 0));
   const posTxt = mmssss(Math.floor(state.playback.position || 0));
 
@@ -125,20 +126,21 @@ export function SoundHookStatesScreen({ onBack }: { onBack: () => void }) {
           <TouchableOpacity
             style={[
               styles.btn,
-              (isRecordLoading || !state.isRecording) && styles.btnDisabled,
+              (isRecordLoading || !canPause) && styles.btnDisabled,
             ]}
             onPress={pauseRecorder}
-            disabled={isRecordLoading || !state.isRecording}
+            disabled={isRecordLoading || !canPause}
           >
             <Text style={styles.btnTxt}>Pause</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[
               styles.btn,
-              (isRecordLoading || !state.isRecording) && styles.btnDisabled,
+              (isRecordLoading || !state.isRecordingPaused) &&
+                styles.btnDisabled,
             ]}
             onPress={resumeRecorder}
-            disabled={isRecordLoading || !state.isRecording}
+            disabled={isRecordLoading || !state.isRecordingPaused}
           >
             <Text style={styles.btnTxt}>Resume</Text>
           </TouchableOpacity>

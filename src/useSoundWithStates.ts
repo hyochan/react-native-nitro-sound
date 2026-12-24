@@ -6,6 +6,7 @@ import { useDisposeGuard } from './utils/useSoundInstance';
 
 export type UseSoundWithStatesState = {
   isRecording: boolean;
+  isRecordingPaused: boolean; // from pauseRecorder() until resume or stop
   isPlaying: boolean;
   playback: { position: number; duration: number };
   recording: { position: number };
@@ -18,7 +19,9 @@ export type UseSoundWithStates = Omit<UseSound, 'state'> & {
 export function useSoundWithStates(
   options: UseSoundOptions = {}
 ): UseSoundWithStates {
-  const [state, setState] = useState<UseSoundWithStatesState>({
+  const [state, setState] = useState<
+    Omit<UseSoundWithStatesState, 'isRecordingPaused'>
+  >({
     isRecording: false,
     isPlaying: false,
     playback: { position: 0, duration: 0 },
@@ -126,6 +129,12 @@ export function useSoundWithStates(
     [base, invalidate]
   );
 
+  const { isRecordingPaused } = base.state;
+  const stateWithPause = useMemo(
+    () => ({ ...state, isRecordingPaused }),
+    [state, isRecordingPaused]
+  );
+
   return useMemo(
     () => ({
       ...base,
@@ -135,7 +144,7 @@ export function useSoundWithStates(
       stopPlayer,
       seekToPlayer,
       dispose,
-      state,
+      state: stateWithPause,
     }),
     [
       base,
@@ -145,7 +154,7 @@ export function useSoundWithStates(
       stopPlayer,
       seekToPlayer,
       dispose,
-      state,
+      stateWithPause,
     ]
   );
 }
