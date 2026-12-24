@@ -6,6 +6,7 @@ import { useDisposeGuard } from './utils/useSoundInstance';
 
 export type UseSoundWithStatesState = {
   isRecording: boolean;
+  isRecordingPaused: boolean; // from pauseRecorder() until resume or stop
   isPlaying: boolean;
   playback: { position: number; duration: number };
   recording: { position: number };
@@ -18,7 +19,9 @@ export type UseSoundWithStates = Omit<UseSound, 'state'> & {
 export function useSoundWithStates(
   options: UseSoundOptions = {}
 ): UseSoundWithStates {
-  const [state, setState] = useState<UseSoundWithStatesState>({
+  const [state, setState] = useState<
+    Omit<UseSoundWithStatesState, 'isRecordingPaused'>
+  >({
     isRecording: false,
     isPlaying: false,
     playback: { position: 0, duration: 0 },
@@ -71,6 +74,14 @@ export function useSoundWithStates(
   const { settle, invalidate } = useDisposeGuard();
 
   // Wrap base controls to keep local state consistent even if native doesn't emit an event.
+  const stopRecorder: UseSound['stopRecorder'] = useMemo(
+    () => async () => {
+      // No recorder is left after a failed stop either.
+      const clearFlag = () => setState((s) => ({ ...s, isRecording: false }));
+      return settle(base.stopRecorder(), clearFlag, clearFlag);
+    },
+    [base, settle]
+  );
   const startPlayer: UseSound['startPlayer'] = useMemo(
     () =>
       async (...args) => {
@@ -126,26 +137,34 @@ export function useSoundWithStates(
     [base, invalidate]
   );
 
+  const { isRecordingPaused } = base.state;
+  const stateWithPause = useMemo(
+    () => ({ ...state, isRecordingPaused }),
+    [state, isRecordingPaused]
+  );
+
   return useMemo(
     () => ({
       ...base,
+      stopRecorder,
       startPlayer,
       pausePlayer,
       resumePlayer,
       stopPlayer,
       seekToPlayer,
       dispose,
-      state,
+      state: stateWithPause,
     }),
     [
       base,
+      stopRecorder,
       startPlayer,
       pausePlayer,
       resumePlayer,
       stopPlayer,
       seekToPlayer,
       dispose,
-      state,
+      stateWithPause,
     ]
   );
 }

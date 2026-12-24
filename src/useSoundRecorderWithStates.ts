@@ -2,9 +2,11 @@ import { useCallback, useMemo, useState } from 'react';
 import { useSoundRecorder } from './useSoundRecorder';
 import type { UseSoundRecorderOptions } from './useSoundRecorder';
 import type { RecordBackType } from './specs/Sound.nitro';
+import { useDisposeGuard } from './utils/useSoundInstance';
 
 export type UseSoundRecorderState = {
   isRecording: boolean;
+  isRecordingPaused: boolean; // from pauseRecorder() until resume or stop
   currentPosition: number; // ms
 };
 
@@ -17,6 +19,7 @@ export function useSoundRecorderWithStates(
 ): UseSoundRecorderWithStates {
   const [state, setState] = useState<UseSoundRecorderState>({
     isRecording: false,
+    isRecordingPaused: false,
     currentPosition: 0,
   });
 
@@ -30,25 +33,80 @@ export function useSoundRecorderWithStates(
         currentPosition: e.currentPosition ?? s.currentPosition,
       }));
       if (e.ended) {
-        setState((s) => ({ ...s, isRecording: false }));
+        setState((s) => ({
+          ...s,
+          isRecording: false,
+          isRecordingPaused: false,
+        }));
       }
     },
   });
 
-  // A disposed instance sends no more events, so nothing else clears the flag.
-  const { dispose: disposeBase } = base;
+  const {
+    startRecorder: startBase,
+    pauseRecorder: pauseBase,
+    resumeRecorder: resumeBase,
+    stopRecorder: stopBase,
+    dispose: disposeBase,
+  } = base;
+  const { settle, invalidate } = useDisposeGuard();
+
+  // A paused recording sends no events, so the controls report the pause.
+  const startRecorder = useCallback<typeof startBase>(
+    async (...args) =>
+      settle(startBase(...args), () =>
+        setState((s) => ({ ...s, isRecordingPaused: false }))
+      ),
+    [settle, startBase]
+  );
+  const pauseRecorder = useCallback<typeof pauseBase>(
+    async () =>
+      settle(pauseBase(), () =>
+        setState((s) => ({ ...s, isRecordingPaused: true }))
+      ),
+    [pauseBase, settle]
+  );
+  const resumeRecorder = useCallback<typeof resumeBase>(
+    async () =>
+      settle(resumeBase(), () =>
+        setState((s) => ({ ...s, isRecordingPaused: false }))
+      ),
+    [resumeBase, settle]
+  );
+
+  const stopRecorder = useCallback<typeof stopBase>(async () => {
+    // No recorder is left after a failed stop either.
+    const clearFlags = () =>
+      setState((s) => ({ ...s, isRecording: false, isRecordingPaused: false }));
+    return settle(stopBase(), clearFlags, clearFlags);
+  }, [settle, stopBase]);
+
+  // A disposed instance sends no more events, so nothing else clears the flags.
   const dispose = useCallback(() => {
+    invalidate();
     disposeBase();
-    setState((s) => ({ ...s, isRecording: false }));
-  }, [disposeBase]);
+    setState((s) => ({ ...s, isRecording: false, isRecordingPaused: false }));
+  }, [disposeBase, invalidate]);
 
   return useMemo(
     () => ({
       ...base,
+      startRecorder,
+      pauseRecorder,
+      resumeRecorder,
+      stopRecorder,
       dispose,
       state,
     }),
-    [base, dispose, state]
+    [
+      base,
+      startRecorder,
+      pauseRecorder,
+      resumeRecorder,
+      stopRecorder,
+      dispose,
+      state,
+    ]
   );
 }
 

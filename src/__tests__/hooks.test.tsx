@@ -32,6 +32,8 @@ class FakeSound {
   dispose = jest.fn();
   startPlayer = jest.fn(async () => 'started');
   startRecorder = jest.fn(async () => 'file:///recording.m4a');
+  pauseRecorder = jest.fn(async () => 'paused');
+  resumeRecorder = jest.fn(async () => 'resumed');
   mmss = (secs: number) => `00:0${secs}`;
   stopRecorder = jest.fn(async () => 'file:///recording.m4a');
 
@@ -264,6 +266,76 @@ describe('hooks', () => {
     });
     expect(onRecord).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['useSound', useSound],
+    ['useSoundWithStates', useSoundWithStates],
+    ['useSoundRecorderWithStates', useSoundRecorderWithStates],
+  ] as const)(
+    '%s tells a paused recording from a stopped one',
+    async (...[, hook]) => {
+      const onRecord = jest.fn();
+      const { result } = renderHook(hook as typeof useSound, { onRecord });
+      const run = (call: () => Promise<unknown>) =>
+        act(async () => {
+          await call();
+        });
+      const isPaused = () => result.current.state.isRecordingPaused;
+      const pause = async () => {
+        await run(() => result.current.startRecorder());
+        act(() =>
+          latest().record?.({ isRecording: true, currentPosition: 10 })
+        );
+        expect(isPaused()).toBe(false);
+        await run(() => result.current.pauseRecorder());
+        expect(isPaused()).toBe(true);
+      };
+
+      await pause();
+      await run(() => result.current.resumeRecorder());
+      expect(isPaused()).toBe(false);
+
+      await pause();
+      await run(() => result.current.stopRecorder());
+      expect(isPaused()).toBe(false);
+
+      // Native reports a recording that ended without stopRecorder().
+      await pause();
+      act(() => latest().record?.({ isRecording: false, currentPosition: 10 }));
+      expect(isPaused()).toBe(false);
+
+      await pause();
+      act(() => result.current.dispose());
+      expect(isPaused()).toBe(false);
+
+      // A new start replaces the paused recording.
+      await pause();
+      await run(() => result.current.startRecorder());
+      expect(isPaused()).toBe(false);
+
+      // Native releases the recorder even when stopping it fails.
+      await pause();
+      onRecord.mockClear();
+      latest().stopRecorder.mockRejectedValueOnce(new Error('stop failed'));
+      await act(async () => {
+        await expect(result.current.stopRecorder()).rejects.toThrow(
+          'stop failed'
+        );
+      });
+      expect(isPaused()).toBe(false);
+      expect(result.current.state.isRecording).toBe(false);
+      // The web also rejects when nothing was recording, so no end is reported.
+      expect(onRecord).not.toHaveBeenCalled();
+
+      // A rejected pause leaves the recording as it was.
+      await run(() => result.current.startRecorder());
+      latest().pauseRecorder.mockRejectedValueOnce(new Error('not recording'));
+      await act(async () => {
+        await expect(result.current.pauseRecorder()).rejects.toThrow();
+      });
+      expect(isPaused()).toBe(false);
+    }
+  );
 
   it('exposes the live instance under Strict Mode', async () => {
     const { result } = renderHook(useSound, {}, true);

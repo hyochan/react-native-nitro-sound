@@ -21,6 +21,7 @@ export type UseSoundOptions = {
 
 export type UseSoundState = {
   isRecording: boolean;
+  isRecordingPaused: boolean; // from pauseRecorder() until resume or stop
   isPlaying: boolean;
   duration: number; // ms
   currentPosition: number; // ms
@@ -56,6 +57,7 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
 
   const [state, setState] = useState<UseSoundState>({
     isRecording: false,
+    isRecordingPaused: false,
     isPlaying: false,
     duration: 0,
     currentPosition: 0,
@@ -70,7 +72,11 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
         // Native reports a recording that ended without stopRecorder(), such as
         // one a failed replacement start already stopped on Android.
         if (e.isRecording === false) {
-          setState((s) => ({ ...s, isRecording: false }));
+          setState((s) => ({
+            ...s,
+            isRecording: false,
+            isRecordingPaused: false,
+          }));
         }
       });
 
@@ -121,14 +127,19 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
   const dispose = useCallback(() => {
     invalidate();
     disposeSound();
-    setState((s) => ({ ...s, isRecording: false, isPlaying: false }));
+    setState((s) => ({
+      ...s,
+      isRecording: false,
+      isRecordingPaused: false,
+      isPlaying: false,
+    }));
   }, [disposeSound, invalidate]);
 
   // Controls (wrap to update local state eagerly when appropriate)
   const startRecorder = useCallback<SoundType['startRecorder']>(
     async (...args) => {
       return settle(getSound().startRecorder(...args), () =>
-        setState((s) => ({ ...s, isRecording: true }))
+        setState((s) => ({ ...s, isRecording: true, isRecordingPaused: false }))
       );
     },
     [getSound, settle]
@@ -136,27 +147,38 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
 
   const pauseRecorder = useCallback<SoundType['pauseRecorder']>(async () => {
     return settle(getSound().pauseRecorder(), () =>
-      setState((s) => ({ ...s, isRecording: false }))
+      setState((s) => ({ ...s, isRecording: false, isRecordingPaused: true }))
     );
   }, [getSound, settle]);
 
   const resumeRecorder = useCallback<SoundType['resumeRecorder']>(async () => {
     return settle(getSound().resumeRecorder(), () =>
-      setState((s) => ({ ...s, isRecording: true }))
+      setState((s) => ({ ...s, isRecording: true, isRecordingPaused: false }))
     );
   }, [getSound, settle]);
 
   const stopRecorder = useCallback<SoundType['stopRecorder']>(async () => {
-    return settle(getSound().stopRecorder(), () => {
-      setState((s) => ({ ...s, isRecording: false }));
-      // Inform consumer that recording ended
-      optionsRef.current.onRecord?.({
+    const clearFlags = () =>
+      setState((s) => ({
+        ...s,
         isRecording: false,
-        currentPosition: 0,
-        recordSecs: 0,
-        ended: true,
-      });
-    });
+        isRecordingPaused: false,
+      }));
+    return settle(
+      getSound().stopRecorder(),
+      () => {
+        clearFlags();
+        // Inform consumer that recording ended
+        optionsRef.current.onRecord?.({
+          isRecording: false,
+          currentPosition: 0,
+          recordSecs: 0,
+          ended: true,
+        });
+      },
+      // No recorder is left after a failed stop either.
+      clearFlags
+    );
   }, [getSound, optionsRef, settle]);
 
   const startPlayer = useCallback<SoundType['startPlayer']>(
