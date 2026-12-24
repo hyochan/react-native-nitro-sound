@@ -307,6 +307,22 @@ describe('hooks', () => {
       act(() => result.current.dispose());
       expect(isPaused()).toBe(false);
 
+      // A new start replaces the paused recording.
+      await pause();
+      await run(() => result.current.startRecorder());
+      expect(isPaused()).toBe(false);
+
+      // Native releases the recorder even when stopping it fails.
+      await pause();
+      latest().stopRecorder.mockRejectedValueOnce(new Error('stop failed'));
+      await act(async () => {
+        await expect(result.current.stopRecorder()).rejects.toThrow(
+          'stop failed'
+        );
+      });
+      expect(isPaused()).toBe(false);
+      expect(result.current.state.isRecording).toBe(false);
+
       // A rejected pause leaves the recording as it was.
       await run(() => result.current.startRecorder());
       latest().pauseRecorder.mockRejectedValueOnce(new Error('not recording'));

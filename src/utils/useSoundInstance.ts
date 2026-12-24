@@ -16,8 +16,13 @@ export function useLatest<T>(value: T): MutableRefObject<T> {
 export type DisposeGuard = {
   // Waits for a control, then runs its state update unless dispose() ran
   // meanwhile. The result belongs to the disposed instance then, although the
-  // call itself may have succeeded.
-  settle: <T>(call: Promise<T>, update: () => void) => Promise<T>;
+  // call itself may have succeeded. onError does the same for a rejected call,
+  // before the rejection reaches the caller.
+  settle: <T>(
+    call: Promise<T>,
+    update: () => void,
+    onError?: () => void
+  ) => Promise<T>;
   invalidate: () => void;
 };
 
@@ -25,11 +30,16 @@ export function useDisposeGuard(): DisposeGuard {
   const disposals = useRef(0);
   return useMemo(
     () => ({
-      settle: async (call, update) => {
+      settle: async (call, update, onError) => {
         const before = disposals.current;
-        const result = await call;
+        try {
+          await call;
+        } catch (error) {
+          if (before === disposals.current) onError?.();
+          throw error;
+        }
         if (before === disposals.current) update();
-        return result;
+        return call;
       },
       invalidate: () => {
         disposals.current++;
