@@ -44,9 +44,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // and the finish callback both report the end; only the first one counts.
     private var endEmittedRun: Int?
     // AVAudioPlayer.isPlaying is false for both "paused" and "finished", so the
-    // play timer needs this to tell a user-initiated pause apart from the end
-    // of playback — otherwise pausing emits a spurious playback-end event.
-    private var isPausedByUser = false
+    // play timer needs this to tell a pause apart from the end of playback —
+    // otherwise pausing emits a spurious playback-end event. Set by
+    // pausePlayer(), and when the system paused the player (see
+    // markSystemPause).
+    private var isPaused = false
     // True from the moment this instance's player starts playing until its
     // natural end or stopPlayer() gives the session back. Pausing keeps it;
     // a finished player whose end was handled does not hold it.
@@ -891,7 +893,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         player.delegate = self.playerDelegateProxy
         player.rate = Float(self.playbackRate)
         self.audioPlayer = player
-        self.isPausedByUser = false
+        self.isPaused = false
         self.settledFinishCallbacks = 0
 
         guard player.play() else {
@@ -931,7 +933,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     private func discardPlayer() -> Bool {
         let owned = self.playerOwnsSession
         self.playerOwnsSession = false
-        self.isPausedByUser = false
+        self.isPaused = false
         self.settledFinishCallbacks = 0
         if let player = self.audioPlayer {
             player.stop()
@@ -982,7 +984,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                     // Set before pause() so a timer tick that observes
                     // isPlaying == false never mistakes this pause for the end
                     // of playback.
-                    self.isPausedByUser = true
+                    self.isPaused = true
                     player.pause()
                     self.stopPlayTimer()
                     // The track can end between the isPlaying check and
@@ -990,7 +992,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                     // went backwards means it finished rather than paused:
                     // settle that finish now instead of masking it.
                     if player.currentTime < positionBefore {
-                        self.isPausedByUser = false
+                        self.isPaused = false
                         self.settleFinish(player)
                     }
                 }
@@ -1029,7 +1031,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 return
             }
             self.playerOwnsSession = true
-            self.isPausedByUser = false
+            self.isPaused = false
             // A new run, so the resumed playback reports its own end, and a
             // finish callback from before the resume is recognised as stale.
             self.playbackRun += 1
@@ -1055,6 +1057,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 let wasPlaying = player.isPlaying
                 if !wasPlaying {
                     self.settleObservedFinish()
+                    // Before the seek, which could move a player that was
+                    // paused partway to the start, where it looks finished.
+                    self.markSystemPause(player)
                 }
                 player.currentTime = time / 1000.0 // Convert ms to seconds
                 if wasPlaying && !player.isPlaying {
@@ -1447,11 +1452,12 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
         // Check if player is still playing
         if !player.isPlaying {
-            // A user-initiated pause also reports isPlaying == false; it must
-            // not emit playback-end events or apps treat the pause as the
-            // track finishing and tear the player down (#819).
-            if self.isPausedByUser {
-                print("🎵 Play timer callback: player paused by user, stopping timer without end events")
+            // A pause by the user (#819) or by the system (#903) also reports
+            // isPlaying == false; it must not emit playback-end events or apps
+            // treat the pause as the track finishing and tear the player down.
+            self.markSystemPause(player)
+            if self.isPaused {
+                print("🎵 Play timer callback: player paused, stopping timer without end events")
                 self.stopPlayTimer(run: run)
                 return
             }
@@ -1569,13 +1575,23 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         self.finishPlayback(player)
     }
 
+    // An interruption, such as a phone call, pauses the player without
+    // pausePlayer(). A finished player rewinds to the start, so one that
+    // stopped partway was paused: resumePlayer() continues it, and it has no
+    // end to report. If it did finish and has not rewound yet, its finish
+    // callback still ends the run.
+    private func markSystemPause(_ player: AVAudioPlayer) {
+        guard !self.isPaused, !player.isPlaying, player.currentTime > 0.001 else { return }
+        print("🎵 Player was paused by the system")
+        self.isPaused = true
+    }
+
     // The finish callback can arrive after later operations on the same
     // player, since it reaches this queue through main. A player that this
     // instance still holds the session for, that is neither playing nor
-    // paused by the user, and that has rewound to the start, finished on its
-    // own (an interruption leaves it partway through). Each pause, resume and
-    // seek settles such a finish first, in order with itself, and the
-    // callback that follows is then ignored.
+    // paused, and that has rewound to the start, finished on its own. Each
+    // pause, resume and seek settles such a finish first, in order with
+    // itself, and the callback that follows is then ignored.
     private func settleObservedFinish() {
         guard let player = self.audioPlayer,
               !player.isPlaying,
@@ -1588,7 +1604,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     private func settleFinish(_ player: AVAudioPlayer) {
         guard player === self.audioPlayer,
               self.playerOwnsSession,
-              !self.isPausedByUser else { return }
+              !self.isPaused else { return }
         print("🎵 Settling a finish observed before its callback")
         self.finishPlayback(player)
         self.settledFinishCallbacks += 1
@@ -1597,7 +1613,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // Ends the current run after the player finished on its own.
     private func finishPlayback(_ player: AVAudioPlayer) {
         let run = self.playbackRun
-        self.isPausedByUser = false
+        self.isPaused = false
 
         if self.playerOwnsSession {
             self.playerOwnsSession = false

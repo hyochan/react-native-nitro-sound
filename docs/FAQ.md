@@ -31,6 +31,15 @@ Calls on one instance take effect in the order you make them:
 - A `stopRecorder()` made while `startRecorder()` is still pending (for example, while the microphone permission prompt is showing) cancels that start, which rejects with `Recording was stopped before it started`. Since nothing was recorded, that `stopRecorder()` resolves with `"recorder already stopped"` rather than a file path. `dispose()` cancels a pending start the same way.
 - Several `stopRecorder()` calls made while one stop is in progress all resolve with the same file path.
 
+## iOS: a phone call or another app interrupts playback or recording (#903)
+
+iOS pauses playback and recording when something interrupts the audio session, for example a phone call, Siri or an alarm. The module treats this as a pause:
+
+- Playback does not report its end. `addPlaybackEndListener()` fires only when the track really finishes. Call `resumePlayer()` to continue from the same position, or `stopPlayer()` to give the audio session back.
+- A recording keeps what it has recorded. Call `resumeRecorder()` to continue in the same file, or `stopRecorder()` to finish it.
+
+Nothing restarts on its own, and no event reports the interruption, so `state.isPlaying` and `state.isRecording` of the hooks keep their last value. Progress updates stop until you resume. If a screen enables its Resume button only while `state.isPlaying` is `false`, call `pausePlayer()` when the app becomes active again after an interruption: it resolves for an interrupted player and updates the state.
+
 ## Android: recording while another app uses the microphone (#614)
 
 Since Android 10, starting a recording does not fail when another app holds the microphone, for example during a phone call. The system lets the recording start but silences it, so the file contains only silence. On Android 10 and later, `startRecorder()` checks for this right after the recording starts. If the system reports the recording as silenced, `startRecorder()` deletes the empty file and rejects with `Microphone is in use by another app; the recording would be silent`, much as iOS fails when it cannot activate the audio session. Android can also refuse the start itself, and `startRecorder()` then rejects with the system's error (for example, `start failed`).
