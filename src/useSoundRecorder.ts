@@ -79,15 +79,14 @@ export function useSoundRecorder(
     [getSound]
   );
   const stopRecorder = useCallback<SoundType['stopRecorder']>(async () => {
-    const end = () =>
+    return settle(getSound().stopRecorder(), () =>
       optionsRef.current.onRecord?.({
         isRecording: false,
         currentPosition: 0,
         recordSecs: 0,
         ended: true,
-      });
-    // A failed stop has released the recorder too, so the recording is over.
-    return settle(getSound().stopRecorder(), end, end);
+      })
+    );
   }, [getSound, optionsRef, settle]);
 
   const mmss = useCallback<SoundType['mmss']>(

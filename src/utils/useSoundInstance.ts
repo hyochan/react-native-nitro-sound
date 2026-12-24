@@ -16,8 +16,7 @@ export function useLatest<T>(value: T): MutableRefObject<T> {
 export type DisposeGuard = {
   // Waits for a control, then runs its state update unless dispose() ran
   // meanwhile. The result belongs to the disposed instance then, although the
-  // call itself may have succeeded. onError does the same for a rejected call,
-  // before the rejection reaches the caller.
+  // call itself may have succeeded. onError is the update for a rejected call.
   settle: <T>(
     call: Promise<T>,
     update: () => void,

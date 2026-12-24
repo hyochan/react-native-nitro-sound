@@ -274,7 +274,8 @@ describe('hooks', () => {
   ] as const)(
     '%s tells a paused recording from a stopped one',
     async (...[, hook]) => {
-      const { result } = renderHook(hook as typeof useSound, {});
+      const onRecord = jest.fn();
+      const { result } = renderHook(hook as typeof useSound, { onRecord });
       const run = (call: () => Promise<unknown>) =>
         act(async () => {
           await call();
@@ -314,6 +315,7 @@ describe('hooks', () => {
 
       // Native releases the recorder even when stopping it fails.
       await pause();
+      onRecord.mockClear();
       latest().stopRecorder.mockRejectedValueOnce(new Error('stop failed'));
       await act(async () => {
         await expect(result.current.stopRecorder()).rejects.toThrow(
@@ -322,6 +324,8 @@ describe('hooks', () => {
       });
       expect(isPaused()).toBe(false);
       expect(result.current.state.isRecording).toBe(false);
+      // The web also rejects when nothing was recording, so no end is reported.
+      expect(onRecord).not.toHaveBeenCalled();
 
       // A rejected pause leaves the recording as it was.
       await run(() => result.current.startRecorder());

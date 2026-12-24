@@ -46,6 +46,7 @@ export function useSoundRecorderWithStates(
     startRecorder: startBase,
     pauseRecorder: pauseBase,
     resumeRecorder: resumeBase,
+    stopRecorder: stopBase,
     dispose: disposeBase,
   } = base;
   const { settle, invalidate } = useDisposeGuard();
@@ -73,6 +74,13 @@ export function useSoundRecorderWithStates(
     [resumeBase, settle]
   );
 
+  const stopRecorder = useCallback<typeof stopBase>(async () => {
+    // No recorder is left after a failed stop either.
+    const clearFlags = () =>
+      setState((s) => ({ ...s, isRecording: false, isRecordingPaused: false }));
+    return settle(stopBase(), clearFlags, clearFlags);
+  }, [settle, stopBase]);
+
   // A disposed instance sends no more events, so nothing else clears the flags.
   const dispose = useCallback(() => {
     invalidate();
@@ -86,10 +94,19 @@ export function useSoundRecorderWithStates(
       startRecorder,
       pauseRecorder,
       resumeRecorder,
+      stopRecorder,
       dispose,
       state,
     }),
-    [base, startRecorder, pauseRecorder, resumeRecorder, dispose, state]
+    [
+      base,
+      startRecorder,
+      pauseRecorder,
+      resumeRecorder,
+      stopRecorder,
+      dispose,
+      state,
+    ]
   );
 }
 
