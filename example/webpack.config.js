@@ -1,5 +1,5 @@
+const fs = require('fs');
 const path = require('path');
-const HtmlWebpackPlugin = require('html-webpack-plugin');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 
 const appDirectory = path.resolve(__dirname);
@@ -47,6 +47,49 @@ const imageLoaderConfiguration = {
   },
 };
 
+// Writes public/index.html to the output with the entry scripts added. It
+// replaces html-webpack-plugin, whose pretty-error dependency pins css-what and
+// domutils versions that have security advisories and no patch (#896).
+class IndexHtmlPlugin {
+  constructor(template) {
+    this.template = template;
+  }
+
+  apply(compiler) {
+    const { Compilation, sources } = compiler.webpack;
+    const name = 'IndexHtmlPlugin';
+    compiler.hooks.thisCompilation.tap(name, (compilation) => {
+      compilation.fileDependencies.add(this.template);
+      compilation.hooks.processAssets.tap(
+        // Before webpack finalizes [contenthash], so it updates the names here.
+        { name, stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_INLINE },
+        () => {
+          const { publicPath } = compilation.outputOptions;
+          const scripts = [...compilation.entrypoints.values()]
+            .flatMap((entrypoint) => entrypoint.getFiles())
+            .filter(
+              (file) =>
+                file.endsWith('.js') &&
+                !compilation.getAsset(file)?.info.hotModuleReplacement
+            )
+            .map((file) => `<script defer src="${publicPath}${file}"></script>`)
+            .join('');
+          const html = fs.readFileSync(this.template, 'utf8');
+          if (!html.includes('</head>')) {
+            throw new Error(`${this.template} has no </head>`);
+          }
+          compilation.emitAsset(
+            'index.html',
+            new sources.RawSource(
+              html.replace('</head>', () => `${scripts}</head>`)
+            )
+          );
+        }
+      );
+    });
+  }
+}
+
 module.exports = {
   entry: path.resolve(appDirectory, 'index.web.js'),
   output: {
@@ -91,10 +134,8 @@ module.exports = {
     },
   },
   plugins: [
-    new HtmlWebpackPlugin({
-      template: path.resolve(appDirectory, 'public/index.html'),
-    }),
-    // Copy static assets from public to dist (excluding index.html handled by HtmlWebpackPlugin)
+    new IndexHtmlPlugin(path.resolve(appDirectory, 'public/index.html')),
+    // Copy static assets from public to dist (excluding index.html handled by IndexHtmlPlugin)
     new CopyWebpackPlugin({
       patterns: [
         {
