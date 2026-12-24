@@ -56,7 +56,7 @@ class IndexHtmlPlugin {
   }
 
   apply(compiler) {
-    const { Compilation, sources } = compiler.webpack;
+    const { Compilation, WebpackError, sources } = compiler.webpack;
     const name = 'IndexHtmlPlugin';
     compiler.hooks.thisCompilation.tap(name, (compilation) => {
       compilation.fileDependencies.add(this.template);
@@ -74,9 +74,18 @@ class IndexHtmlPlugin {
             )
             .map((file) => `<script defer src="${publicPath}${file}"></script>`)
             .join('');
-          const html = fs.readFileSync(this.template, 'utf8');
-          if (!html.includes('</head>')) {
-            throw new Error(`${this.template} has no </head>`);
+          let html;
+          try {
+            html = fs.readFileSync(this.template, 'utf8');
+            if (!html.includes('</head>')) {
+              throw new Error(`${this.template} has no </head>`);
+            }
+          } catch (error) {
+            // Reported instead of thrown, which would end watch mode.
+            compilation.errors.push(
+              new WebpackError(`${name}: ${error.message}`)
+            );
+            return;
           }
           compilation.emitAsset(
             'index.html',
