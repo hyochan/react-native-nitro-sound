@@ -729,7 +729,11 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             do {
                 print("🎵 Setting up audio session for playback...")
                 let audioSession = AVAudioSession.sharedInstance()
-                try audioSession.setCategory(.playback, mode: .default)
+                // .playback has no input, so switching to it would end a
+                // recording. The recorder's .playAndRecord also plays.
+                if !HybridSound.isRecorderInUseOnQueue() {
+                    try audioSession.setCategory(.playback, mode: .default)
+                }
                 try audioSession.setActive(true)
                 print("🎵 Audio session setup complete")
             } catch {
@@ -1636,9 +1640,23 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // resumePlayer() continues without it being released underneath. A
     // finished player does not.
     private var isUsingAudioSession: Bool {
-        return self.audioRecorder != nil
-            || self.recorderClaim != nil
-            || self.playerOwnsSession
+        return self.isUsingRecorder || self.playerOwnsSession
+    }
+
+    // Also true while a recording is paused or still starting.
+    private var isUsingRecorder: Bool {
+        return self.audioRecorder != nil || self.recorderClaim != nil
+    }
+
+    private static func isRecorderInUseOnQueue() -> Bool {
+        dispatchPrecondition(condition: .onQueue(sessionQueue))
+        return allLiveInstances().contains(where: { $0.isUsingRecorder })
+    }
+
+    private static func allLiveInstances() -> [HybridSound] {
+        liveInstancesLock.lock()
+        defer { liveInstancesLock.unlock() }
+        return liveInstances.allObjects
     }
 
     // Recording and playback share AVAudioSession.sharedInstance(), across
@@ -1653,10 +1671,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // main thread, where AVAudioSession warns it can hang the UI.
     private static func releaseSharedAudioSessionIfIdleOnQueue() {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
-        liveInstancesLock.lock()
-        let instances = liveInstances.allObjects
-        liveInstancesLock.unlock()
-        if pendingPlayerStarts > 0 || instances.contains(where: { $0.isUsingAudioSession }) {
+        if pendingPlayerStarts > 0 || allLiveInstances().contains(where: { $0.isUsingAudioSession }) {
             print("🔈 Audio session kept active: a start is pending or audio is in use")
             return
         }
