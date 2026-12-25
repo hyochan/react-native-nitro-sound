@@ -170,8 +170,6 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     private final class PlayerStart {
         let run: Int
         let promise: Promise<String>
-        // The start left the session as a recorder had set it.
-        var keptRecorderSession = false
         private(set) var isFinished = false
 
         init(run: Int, promise: Promise<String>) {
@@ -213,6 +211,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             do {
                 // Apply AVModeIOS if provided
                 let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
+                HybridSound.sessionIsSetForRecorder = true
                 try session.setCategory(.playAndRecord,
                                         mode: sessionMode,
                                         options: [.defaultToSpeaker, .allowBluetoothHFP])
@@ -733,10 +732,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 let audioSession = AVAudioSession.sharedInstance()
                 // .playback has no input: a recording would go on as silence.
                 // The recorder's .playAndRecord also plays.
-                if HybridSound.isRecorderInUseOnQueue() {
-                    start.keptRecorderSession = true
-                } else {
+                if !HybridSound.isRecorderInUseOnQueue() {
                     try audioSession.setCategory(.playback, mode: .default)
+                    HybridSound.sessionIsSetForRecorder = false
                 }
                 try audioSession.setActive(true)
                 print("🎵 Audio session setup complete")
@@ -896,16 +894,6 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             return
         }
         self.pendingPlayerStart = nil
-
-        // The recorder went away while the audio loaded, for example because
-        // the microphone was denied, so its category is no longer needed.
-        if start.keptRecorderSession, !HybridSound.isRecorderInUseOnQueue() {
-            do {
-                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            } catch {
-                print("🎵 Playing with the recorder's audio session: \(error)")
-            }
-        }
 
         self.ensurePlayerDelegate()
         player.delegate = self.playerDelegateProxy
@@ -1687,6 +1675,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         dispatchPrecondition(condition: .onQueue(sessionQueue))
         if pendingPlayerStarts > 0 || allLiveInstances().contains(where: { $0.isUsingAudioSession }) {
             print("🔈 Audio session kept active: a start is pending or audio is in use")
+            restorePlaybackCategoryOnQueue()
             return
         }
         do {
@@ -1696,6 +1685,26 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             print("🔈 Audio session release failed: \(error)")
         }
     }
+
+    // Once the last recorder is gone, audio that still plays or loads leaves
+    // the recorder's category, which can keep a Bluetooth headset on its
+    // hands-free route. If that fails, the audio plays on as it is.
+    private static func restorePlaybackCategoryOnQueue() {
+        guard sessionIsSetForRecorder, !isRecorderInUseOnQueue() else { return }
+        sessionIsSetForRecorder = false
+        let session = AVAudioSession.sharedInstance()
+        // The host app may have chosen another category since.
+        guard session.category == .playAndRecord else { return }
+        do {
+            try session.setCategory(.playback, mode: .default)
+        } catch {
+            print("🔈 Playback keeps the recorder's audio session: \(error)")
+        }
+    }
+
+    // Whether a recorder start was the last to set the category. Accessed on
+    // sessionQueue.
+    private static var sessionIsSetForRecorder = false
 
     private static let sessionQueue = DispatchQueue(label: "com.hyochan.nitrosound.audio-session")
 
