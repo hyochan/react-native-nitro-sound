@@ -170,6 +170,8 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     private final class PlayerStart {
         let run: Int
         let promise: Promise<String>
+        // The start left the session as a recorder had set it.
+        var keptRecorderSession = false
         private(set) var isFinished = false
 
         init(run: Int, promise: Promise<String>) {
@@ -731,7 +733,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 let audioSession = AVAudioSession.sharedInstance()
                 // .playback has no input: a recording would go on as silence.
                 // The recorder's .playAndRecord also plays.
-                if !HybridSound.isRecorderInUseOnQueue() {
+                if HybridSound.isRecorderInUseOnQueue() {
+                    start.keptRecorderSession = true
+                } else {
                     try audioSession.setCategory(.playback, mode: .default)
                 }
                 try audioSession.setActive(true)
@@ -892,6 +896,16 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             return
         }
         self.pendingPlayerStart = nil
+
+        // The recorder went away while the audio loaded, for example because
+        // the microphone was denied, so its category is no longer needed.
+        if start.keptRecorderSession, !HybridSound.isRecorderInUseOnQueue() {
+            do {
+                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            } catch {
+                print("🎵 Playing with the recorder's audio session: \(error)")
+            }
+        }
 
         self.ensurePlayerDelegate()
         player.delegate = self.playerDelegateProxy
