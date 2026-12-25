@@ -211,10 +211,10 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             do {
                 // Apply AVModeIOS if provided
                 let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
-                HybridSound.sessionIsSetForRecorder = true
                 try session.setCategory(.playAndRecord,
                                         mode: sessionMode,
                                         options: [.defaultToSpeaker, .allowBluetoothHFP])
+                HybridSound.recorderSessionSetup = (session.mode, session.categoryOptions)
                 try session.setActive(true)
             } catch {
                 print("🎙️ Audio session setup failed: \(error)")
@@ -734,7 +734,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 // The recorder's .playAndRecord also plays.
                 if !HybridSound.isRecorderInUseOnQueue() {
                     try audioSession.setCategory(.playback, mode: .default)
-                    HybridSound.sessionIsSetForRecorder = false
+                    HybridSound.recorderSessionSetup = nil
                 }
                 try audioSession.setActive(true)
                 print("🎵 Audio session setup complete")
@@ -1028,6 +1028,8 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 return
             }
             self.settleObservedFinish()
+            // A finished track can be replayed after a recorder has ended.
+            HybridSound.restorePlaybackCategoryOnQueue()
             player.enableRate = true
             player.rate = Float(self.playbackRate)
             // A paused player keeps its pause flag and session ownership when
@@ -1686,15 +1688,17 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
     }
 
-    // Once the last recorder is gone, audio that still plays or loads leaves
-    // the recorder's category, which can keep a Bluetooth headset on its
-    // hands-free route. If that fails, the audio plays on as it is.
+    // Once the last recorder is gone, playback leaves the recorder's category,
+    // which can keep a Bluetooth headset on its hands-free route. If that
+    // fails, the audio plays on as it is.
     private static func restorePlaybackCategoryOnQueue() {
-        guard sessionIsSetForRecorder, !isRecorderInUseOnQueue() else { return }
-        sessionIsSetForRecorder = false
+        guard let setup = recorderSessionSetup, !isRecorderInUseOnQueue() else { return }
+        recorderSessionSetup = nil
         let session = AVAudioSession.sharedInstance()
-        // The host app may have chosen another category since.
-        guard session.category == .playAndRecord else { return }
+        // Another setup is the host app's own, so it stays.
+        guard session.category == .playAndRecord,
+              session.mode == setup.mode,
+              session.categoryOptions == setup.options else { return }
         do {
             try session.setCategory(.playback, mode: .default)
         } catch {
@@ -1702,9 +1706,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
     }
 
-    // Whether a recorder start was the last to set the category. Accessed on
-    // sessionQueue.
-    private static var sessionIsSetForRecorder = false
+    // How the latest recorder start set up .playAndRecord, until playback
+    // sets its own category. Accessed on sessionQueue.
+    private static var recorderSessionSetup: (mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions)?
 
     private static let sessionQueue = DispatchQueue(label: "com.hyochan.nitrosound.audio-session")
 
