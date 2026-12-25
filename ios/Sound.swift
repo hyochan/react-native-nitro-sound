@@ -214,7 +214,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 try session.setCategory(.playAndRecord,
                                         mode: sessionMode,
                                         options: [.defaultToSpeaker, .allowBluetoothHFP])
-                HybridSound.recorderSessionSetup = (session.mode, session.categoryOptions)
+                HybridSound.saveRecorderSessionSetup()
                 try session.setActive(true)
             } catch {
                 print("🎙️ Audio session setup failed: \(error)")
@@ -368,6 +368,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                                 // Reuse existing session instance (singleton)
                                                 let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
                                                 try audioSession.setCategory(.playAndRecord, mode: sessionMode, options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+                                                HybridSound.saveRecorderSessionSetup()
                                                 try audioSession.setActive(true, options: [])
                                                 print("🎙️ ✅ Audio session recovered successfully")
                                             } catch {
@@ -382,6 +383,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                                 let sessionMode = audioSets?.AVModeIOS.map(self.getAudioSessionMode) ?? .default
                                                 try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
                                                 try audioSession.setCategory(.playAndRecord, mode: sessionMode, options: [.defaultToSpeaker, .allowBluetoothHFP])
+                                                HybridSound.saveRecorderSessionSetup()
                                                 try audioSession.setActive(true)
                                                 print("🎙️ ✅ Forced immediate session takeover")
                                             } catch {
@@ -437,6 +439,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                                 try audioSession.setCategory(.playAndRecord,
                                                                            mode: sessionMode,
                                                                            options: [.defaultToSpeaker, .allowBluetoothHFP])
+                                                HybridSound.saveRecorderSessionSetup()
                                                 try audioSession.setActive(true)
                                                 print("🎙️ Audio session fully reset for retry")
                                             } catch {
@@ -500,6 +503,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                                     try audioSession.setCategory(.playAndRecord,
                                                                                mode: sessionMode,
                                                                                options: [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers])
+                                                    HybridSound.saveRecorderSessionSetup()
                                                     try audioSession.setActive(true, options: [])
                                                 } catch {
                                                     print("🎙️ Warning: Could not set mixing category: \(error)")
@@ -513,6 +517,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                                             try audioSession.setCategory(.playAndRecord,
                                                                                        mode: sessionMode,
                                                                                        options: [.defaultToSpeaker, .allowBluetoothHFP])
+                                                            HybridSound.saveRecorderSessionSetup()
                                                             try audioSession.setActive(true)
                                                             print("🎙️ Audio session corrected and exclusively activated")
                                                         } catch let error as NSError {
@@ -523,6 +528,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                                                                 print("🎙️ Attempting simple activation due to param error...")
                                                                 do {
                                                                     try audioSession.setCategory(.playAndRecord)
+                                                                    HybridSound.saveRecorderSessionSetup()
                                                                     try audioSession.setActive(true)
                                                                 } catch {
                                                                     print("🎙️ Simple activation also failed: \(error)")
@@ -734,7 +740,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 // The recorder's .playAndRecord also plays.
                 if !HybridSound.isRecorderInUseOnQueue() {
                     try audioSession.setCategory(.playback, mode: .default)
-                    HybridSound.recorderSessionSetup = nil
+                    _ = HybridSound.takeRecorderSessionSetup()
                 }
                 try audioSession.setActive(true)
                 print("🎵 Audio session setup complete")
@@ -1692,8 +1698,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // which can keep a Bluetooth headset on its hands-free route. If that
     // fails, the audio plays on as it is.
     private static func restorePlaybackCategoryOnQueue() {
-        guard let setup = recorderSessionSetup, !isRecorderInUseOnQueue() else { return }
-        recorderSessionSetup = nil
+        guard !isRecorderInUseOnQueue(), let setup = takeRecorderSessionSetup() else { return }
         let session = AVAudioSession.sharedInstance()
         // Another setup is the host app's own, so it stays.
         guard session.category == .playAndRecord,
@@ -1706,9 +1711,27 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
     }
 
-    // How the latest recorder start set up .playAndRecord, until playback
-    // sets its own category. Accessed on sessionQueue.
-    private static var recorderSessionSetup: (mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions)?
+    // How a recorder last set up .playAndRecord, until playback sets its own
+    // category. A recorder start retries on main, so a lock guards it.
+    private typealias SessionSetup = (mode: AVAudioSession.Mode, options: AVAudioSession.CategoryOptions)
+    private static var recorderSessionSetup: SessionSetup?
+    private static let recorderSessionSetupLock = NSLock()
+
+    private static func saveRecorderSessionSetup() {
+        let session = AVAudioSession.sharedInstance()
+        let setup = (session.mode, session.categoryOptions)
+        recorderSessionSetupLock.lock()
+        defer { recorderSessionSetupLock.unlock() }
+        recorderSessionSetup = setup
+    }
+
+    private static func takeRecorderSessionSetup() -> SessionSetup? {
+        recorderSessionSetupLock.lock()
+        defer { recorderSessionSetupLock.unlock() }
+        let setup = recorderSessionSetup
+        recorderSessionSetup = nil
+        return setup
+    }
 
     private static let sessionQueue = DispatchQueue(label: "com.hyochan.nitrosound.audio-session")
 
