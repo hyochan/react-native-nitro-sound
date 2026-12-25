@@ -54,6 +54,8 @@ await voice.startRecorder();
 
 The recording is a separate file with what the microphone picks up. The module does not mix the two files into one; do that with an audio tool or on a server. Without headphones, the microphone also records the track from the speaker.
 
+On iOS, version 0.2.28 and earlier record silence once a track starts during a recording. There, start the track before the recording.
+
 ## Android: recording while another app uses the microphone (#614)
 
 Since Android 10, starting a recording does not fail when another app holds the microphone, for example during a phone call. The system lets the recording start but silences it, so the file contains only silence. On Android 10 and later, `startRecorder()` checks for this right after the recording starts. If the system reports the recording as silenced, `startRecorder()` deletes the empty file and rejects with `Microphone is in use by another app; the recording would be silent`, much as iOS fails when it cannot activate the audio session. Android can also refuse the start itself, and `startRecorder()` then rejects with the system's error (for example, `start failed`).

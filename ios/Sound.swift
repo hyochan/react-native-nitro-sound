@@ -729,8 +729,8 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             do {
                 print("🎵 Setting up audio session for playback...")
                 let audioSession = AVAudioSession.sharedInstance()
-                // .playback has no input, so switching to it would end a
-                // recording. The recorder's .playAndRecord also plays.
+                // .playback has no input: a recording would go on as silence.
+                // The recorder's .playAndRecord also plays.
                 if !HybridSound.isRecorderInUseOnQueue() {
                     try audioSession.setCategory(.playback, mode: .default)
                 }
