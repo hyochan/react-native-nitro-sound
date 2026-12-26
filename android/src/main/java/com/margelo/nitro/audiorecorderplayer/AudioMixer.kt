@@ -70,6 +70,10 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
     private var channels = 0
     private var isFloat = false
 
+    // Only used with more than two channels.
+    private var leftGains = FloatArray(0)
+    private var rightGains = FloatArray(0)
+
     // The decoded block being read, as stereo frames, and the last frame of the
     // block before it, which the first frames of this one continue from.
     private var block = FloatArray(0)
@@ -187,9 +191,31 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
         channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         isFloat = format.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
             format.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+        if (channels > 2) useLayout(format)
     }
 
-    // Mono plays on both sides; channels after the second are dropped.
+    // Sets how much of each channel goes to the left and the right.
+    private fun useLayout(format: MediaFormat) {
+        var layout = if (format.containsKey(MediaFormat.KEY_CHANNEL_MASK)) {
+            format.getInteger(MediaFormat.KEY_CHANNEL_MASK)
+        } else 0
+        // Android's own layouts leave out the two lowest bits.
+        if (Integer.bitCount(layout) != channels || layout and 3 != 0) {
+            layout = LAYOUTS[channels] ?: throw Exception("$channels channels are not supported")
+        }
+        // The channels are in the order of their bits.
+        val speakers = (0 until Int.SIZE_BITS).map { 1 shl it }.filter { layout and it != 0 }
+        leftGains = FloatArray(channels) { gain(speakers[it], AudioFormat.CHANNEL_OUT_FRONT_LEFT, LEFT) }
+        rightGains = FloatArray(channels) { gain(speakers[it], AudioFormat.CHANNEL_OUT_FRONT_RIGHT, RIGHT) }
+    }
+
+    private fun gain(speaker: Int, front: Int, others: Int): Float = when {
+        speaker == front -> 1f
+        speaker and others != 0 -> SHARED_GAIN
+        else -> 0f
+    }
+
+    // Mono plays on both sides, and more than two channels are mixed to two.
     private fun useSamples(buffer: ByteBuffer) {
         if (blockFrames > 0) {
             previous[0] = block[(blockFrames - 1) * 2]
@@ -199,6 +225,20 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
         val sampleBytes = if (isFloat) Float.SIZE_BYTES else Short.SIZE_BYTES
         blockFrames = buffer.remaining() / (sampleBytes * channels)
         if (block.size < blockFrames * 2) block = FloatArray(blockFrames * 2)
+        if (channels > 2) {
+            for (i in 0 until blockFrames) {
+                var left = 0f
+                var right = 0f
+                for (channel in 0 until channels) {
+                    val value = read(buffer, i * channels + channel)
+                    left += value * leftGains[channel]
+                    right += value * rightGains[channel]
+                }
+                block[i * 2] = left
+                block[i * 2 + 1] = right
+            }
+            return
+        }
         val right = if (channels > 1) 1 else 0
         for (i in 0 until blockFrames) {
             block[i * 2] = read(buffer, i * channels)
@@ -221,6 +261,23 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
 
     private companion object {
         const val TIMEOUT_US = 10_000L
+        const val SHARED_GAIN = 0.7071f
+
+        // The channels behind and beside the listener, and the center, which
+        // both sides share. The bass channel is left out, as is usual.
+        const val CENTER = AudioFormat.CHANNEL_OUT_FRONT_CENTER or AudioFormat.CHANNEL_OUT_BACK_CENTER
+        const val LEFT = CENTER or AudioFormat.CHANNEL_OUT_BACK_LEFT or AudioFormat.CHANNEL_OUT_SIDE_LEFT
+        const val RIGHT = CENTER or AudioFormat.CHANNEL_OUT_BACK_RIGHT or AudioFormat.CHANNEL_OUT_SIDE_RIGHT
+
+        // For files that do not name their channels.
+        val LAYOUTS = mapOf(
+            3 to (AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_FRONT_CENTER),
+            4 to AudioFormat.CHANNEL_OUT_QUAD,
+            5 to (AudioFormat.CHANNEL_OUT_QUAD or AudioFormat.CHANNEL_OUT_FRONT_CENTER),
+            6 to AudioFormat.CHANNEL_OUT_5POINT1,
+            7 to (AudioFormat.CHANNEL_OUT_5POINT1 or AudioFormat.CHANNEL_OUT_BACK_CENTER),
+            8 to AudioFormat.CHANNEL_OUT_7POINT1_SURROUND
+        )
     }
 }
 

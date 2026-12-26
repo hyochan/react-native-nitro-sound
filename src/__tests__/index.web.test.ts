@@ -482,7 +482,25 @@ describe('web entry point', () => {
 
       const blob = createObjectURL.mock.lastCall![0] as Blob;
       expect(blob.type).toBe('audio/wav');
-      expect(blob.size).toBe(44 + 2 * 4);
+      const wav = Buffer.from(await blob.arrayBuffer());
+      expect(wav).toHaveLength(44 + 2 * 4);
+      expect(wav.toString('latin1', 0, 4)).toBe('RIFF');
+      expect(wav.readUInt32LE(4)).toBe(wav.length - 8);
+      expect(wav.toString('latin1', 8, 16)).toBe('WAVEfmt ');
+      expect(wav.readUInt16LE(20)).toBe(1); // PCM
+      expect(wav.readUInt16LE(22)).toBe(2); // Channels
+      expect(wav.readUInt32LE(24)).toBe(48000);
+      expect(wav.readUInt32LE(28)).toBe(48000 * 4);
+      expect(wav.readUInt16LE(32)).toBe(4);
+      expect(wav.readUInt16LE(34)).toBe(16);
+      expect(wav.toString('latin1', 36, 40)).toBe('data');
+      expect(wav.readUInt32LE(40)).toBe(8);
+      // Left and right of both frames; the second frame is too loud
+      const samples = [0, 1, 2, 3].map((i) => wav.readInt16LE(44 + i * 2));
+      expect(samples[0]! / 32768).toBeCloseTo(0.5, 3);
+      expect(samples[1]! / 32768).toBeCloseTo(-0.5, 3);
+      expect(samples[2]! / 32768).toBeCloseTo(1, 3);
+      expect(samples[3]! / 32768).toBeCloseTo(-1, 3);
       createObjectURL.mockRestore();
     });
 
