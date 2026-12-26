@@ -15,10 +15,11 @@ permissions:
   contents: read
 
 # A new commit in a pull request cancels the run of the one before it, which
-# would only wait for the scarce macOS runners. Other runs are never canceled.
+# would only wait for the scarce macOS runners. Other runs are never canceled. A
+# rerun cancels nothing, because its commit may be older than the current one.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.run_attempt == 1 }}
 
 jobs:
   lint:

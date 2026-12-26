@@ -1,0 +1,55 @@
+name: Rerun unassigned CI
+# GitHub cancels a job that gets no runner within 15 minutes, and the CI run then
+# counts as failed although nothing ran. This runs the jobs of such a run again,
+# up to two times. A run in which any job failed is left as it is.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: ID of the CI run to check
+        required: true
+
+# This also runs for pull requests from forks, so it must never check out or
+# execute their code.
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run-id || github.event.workflow_run.id }}
+    steps:
+      - name: Rerun the jobs that got no runner
+        shell: bash
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/runs/$RUN_ID")
+          attempt=$(jq -r .run_attempt <<< "$run")
+
+          if ! jq -e '.path == ".github/workflows/ci.yml" and .conclusion == "failure" and .run_attempt < 3' <<< "$run" > /dev/null; then
+            echo "Not a failed CI run with attempts left."
+            exit 0
+          fi
+
+          # A canceled job without a runner never started.
+          jobs=$(gh api "$api/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100")
+          if ! jq -e '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | length > 0 and all(.conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0)
+          ' <<< "$jobs" > /dev/null; then
+            echo "A job ran and did not succeed."
+            exit 0
+          fi
+
+          gh api --method POST "$api/runs/$RUN_ID/rerun-failed-jobs" --silent
+          echo "Attempt $attempt got no runner, so it runs again." | tee -a "$GITHUB_STEP_SUMMARY"
