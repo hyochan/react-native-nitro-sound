@@ -66,8 +66,8 @@ Playback:
 
 - `startPlayer(uri?, httpHeaders?): Promise<string>`
 - `stopPlayer()`, `pausePlayer()`, and `resumePlayer()`
-- `seekToPlayer(time)`, `setVolume(volume)`, and
-  `setPlaybackSpeed(playbackSpeed)`
+- `seekToPlayer(time)`, `setVolume(volume)`,
+  `setPlaybackSpeed(playbackSpeed)`, and `setPlaybackEndPosition(positionMs)`
 
 Events and utilities:
 

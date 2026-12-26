@@ -43,6 +43,7 @@ export type UseSound = {
   seekToPlayer: SoundType['seekToPlayer'];
   setVolume: SoundType['setVolume'];
   setPlaybackSpeed: SoundType['setPlaybackSpeed'];
+  setPlaybackEndPosition: SoundType['setPlaybackEndPosition'];
   // Utils
   mmss: SoundType['mmss'];
   mmssss: SoundType['mmssss'];
@@ -231,6 +232,15 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
     [getSound]
   );
 
+  const setPlaybackEndPosition = useCallback<
+    SoundType['setPlaybackEndPosition']
+  >(
+    async (positionMs) => {
+      return getSound().setPlaybackEndPosition(positionMs);
+    },
+    [getSound]
+  );
+
   const mmss = useCallback<SoundType['mmss']>(
     (secs) => getSound().mmss(secs),
     [getSound]
@@ -255,6 +265,7 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
       seekToPlayer,
       setVolume,
       setPlaybackSpeed,
+      setPlaybackEndPosition,
       mmss,
       mmssss,
       dispose,
@@ -273,6 +284,7 @@ export function useSound(options: UseSoundOptions = {}): UseSound {
       seekToPlayer,
       setVolume,
       setPlaybackSpeed,
+      setPlaybackEndPosition,
       mmss,
       mmssss,
       dispose,

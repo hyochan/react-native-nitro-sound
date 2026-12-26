@@ -51,6 +51,13 @@ class HybridSound : HybridSoundSpec() {
     private var playerGeneration = 0L
     // A speed set while the player was not playing. Guarded by mediaPlayerLock.
     private var pendingPlaybackSpeed: Double? = null
+    // Where the current track pauses on its own (ms). Once it paused there, a
+    // resume plays on; a seek or the natural end arms the position again.
+    // Guarded by mediaPlayerLock.
+    private var endPositionMs: Double? = null
+    private var endPositionReached = false
+    private var hasPlayedToEnd = false
+    private var endPositionTimer: Timer? = null
 
     private var recordBackListener: ((recordingMeta: RecordBackType) -> Unit)? = null
     private var playBackListener: ((playbackMeta: PlayBackType) -> Unit)? = null
@@ -486,6 +493,8 @@ class HybridSound : HybridSoundSpec() {
             mediaPlayer = null
             preparingMediaPlayer = null
             pendingPlaybackSpeed = null
+            hasPlayedToEnd = false
+            clearEndPosition()
             playerStartCancellation = rejectSuperseded
         }
         cancelPreviousStart?.invoke()
@@ -572,6 +581,9 @@ class HybridSound : HybridSoundSpec() {
                             ) {
                                 return@setOnCompletionListener
                             }
+                            cancelEndPositionTimer()
+                            endPositionReached = false
+                            hasPlayedToEnd = true
                             try {
                                 completedPlayer.duration.toDouble()
                             } catch (_: IllegalStateException) {
@@ -738,6 +750,7 @@ class HybridSound : HybridSoundSpec() {
             mediaPlayer = null
             preparingMediaPlayer = null
             playerStartCancellation = null
+            clearEndPosition()
         }
         cancelPendingStart?.invoke()
         stopPlayTimer()
@@ -765,6 +778,7 @@ class HybridSound : HybridSoundSpec() {
                 val player = mediaPlayer ?: throw Exception("No player instance")
                 player.pause()
                 stopPlayTimer()
+                cancelEndPositionTimer()
             }
             "Player paused"
         }
@@ -776,6 +790,10 @@ class HybridSound : HybridSoundSpec() {
                 // Rejecting instead of silently succeeding matches iOS; a released
                 // player otherwise makes resume look like a no-op with no error (#626).
                 val player = mediaPlayer ?: throw Exception("No player instance")
+                // start() rewinds a finished track, but the position still reads
+                // as the end for a moment. Rewinding first avoids that.
+                if (hasPlayedToEnd && endPositionMs != null) player.seekTo(0)
+                hasPlayedToEnd = false
                 player.start()
                 pendingPlaybackSpeed?.let { speed ->
                     pendingPlaybackSpeed = null
@@ -783,6 +801,7 @@ class HybridSound : HybridSoundSpec() {
                         .onFailure { Logger.w("Could not apply playback speed $speed", it) }
                 }
                 startPlayTimer()
+                scheduleEndPosition()
             }
             "Player resumed"
         }
@@ -793,6 +812,9 @@ class HybridSound : HybridSoundSpec() {
             synchronized(mediaPlayerLock) {
                 val player = mediaPlayer ?: throw Exception("No player instance")
                 player.seekTo(time.toInt())
+                endPositionReached = false
+                hasPlayedToEnd = false
+                scheduleEndPosition()
             }
             "Seeked to ${time}ms"
         }
@@ -817,12 +839,98 @@ class HybridSound : HybridSoundSpec() {
                 // a paused player gets it from resumePlayer() instead.
                 if (player.isPlaying) {
                     applyPlaybackSpeed(player, playbackSpeed)
+                    scheduleEndPosition()
                 } else {
                     pendingPlaybackSpeed = playbackSpeed
                 }
             }
             "Playback speed set to $playbackSpeed"
         }
+    }
+
+    override fun setPlaybackEndPosition(positionMs: Double): Promise<String> {
+        return Promise.parallel {
+            synchronized(mediaPlayerLock) {
+                if (mediaPlayer == null) throw Exception("No player instance")
+                clearEndPosition()
+                if (positionMs > 0 && positionMs.isFinite()) endPositionMs = positionMs
+                scheduleEndPosition()
+            }
+            "Playback end position set to ${positionMs}ms"
+        }
+    }
+
+    // Called with mediaPlayerLock held, whenever playback starts, moves or
+    // changes speed. A track that is already there plays on.
+    private fun scheduleEndPosition() {
+        cancelEndPositionTimer()
+        val player = mediaPlayer ?: return
+        val end = endPositionMs ?: return
+        if (endPositionReached || !player.isPlaying) return
+        if (player.currentPosition >= end) return
+        val timer = Timer()
+        endPositionTimer = timer
+        scheduleEndPositionCheck(timer, player, end)
+    }
+
+    // Called with mediaPlayerLock held.
+    private fun scheduleEndPositionCheck(timer: Timer, player: MediaPlayer, end: Double) {
+        val speed = runCatching { player.playbackParams.speed }.getOrDefault(1f).coerceAtLeast(0.01f)
+        val remaining = ((end - player.currentPosition) / speed).toLong().coerceAtLeast(1L)
+        timer.schedule(object : TimerTask() {
+            override fun run() {
+                synchronized(mediaPlayerLock) {
+                    if (endPositionTimer !== timer || mediaPlayer !== player) return
+                    try {
+                        if (!player.isPlaying) {
+                            cancelEndPositionTimer()
+                        } else if (player.currentPosition < end) {
+                            // Playback can start late or stall while loading.
+                            scheduleEndPositionCheck(timer, player, end)
+                        } else {
+                            pauseAtEndPosition(player)
+                        }
+                    } catch (e: IllegalStateException) {
+                        cancelEndPositionTimer()
+                        Logger.w("Could not pause at the end position", e)
+                    }
+                }
+            }
+        }, remaining)
+    }
+
+    // Called with mediaPlayerLock held.
+    private fun pauseAtEndPosition(player: MediaPlayer) {
+        cancelEndPositionTimer()
+        player.pause()
+        endPositionReached = true
+        stopPlayTimer()
+        val generation = playerGeneration
+        val duration = player.duration.toDouble()
+        val position = player.currentPosition.toDouble()
+        handler.post {
+            val isActive = synchronized(mediaPlayerLock) {
+                playerGeneration == generation && mediaPlayer === player
+            }
+            if (!isActive) return@post
+            playBackListener?.invoke(
+                PlayBackType(isMuted = false, duration = duration, currentPosition = position)
+            )
+            playbackEndListener?.invoke(
+                PlaybackEndType(duration = duration, currentPosition = position)
+            )
+        }
+    }
+
+    private fun cancelEndPositionTimer() {
+        endPositionTimer?.cancel()
+        endPositionTimer = null
+    }
+
+    private fun clearEndPosition() {
+        cancelEndPositionTimer()
+        endPositionMs = null
+        endPositionReached = false
     }
 
     private fun applyPlaybackSpeed(player: MediaPlayer, speed: Double) {
@@ -909,6 +1017,7 @@ class HybridSound : HybridSoundSpec() {
             mediaPlayer = null
             preparingMediaPlayer = null
             playerStartCancellation = null
+            clearEndPosition()
         }
         cancelPendingStart?.invoke()
         stopPlayTimer()

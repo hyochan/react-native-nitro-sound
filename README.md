@@ -255,6 +255,7 @@ The default recording path is app-private storage, so legacy external-storage pe
 | seekToPlayer              |              `number` milliseconds               | `Promise<string>` | Seek to position in milliseconds                      |
 | setVolume                 |                  `number` value                  | `Promise<string>` | Set volume (0.0 - 1.0)                                |
 | setPlaybackSpeed          |                  `number` speed                  | `Promise<string>` | Set playback speed (0.5 - 2.0). While paused, the speed takes effect on `resumePlayer()` |
+| setPlaybackEndPosition    |              `number` milliseconds               | `Promise<string>` | Pause the current track when it plays up to this position, without waiting for a progress callback, and call the playback-end listener with that position. `resumePlayer()` then plays on; seek back first to stop there again. Call it after `startPlayer()`; `0` or a new track removes it. On Android, a track with less than about half a second left after a seek may play to its end instead |
 | addRecordBackListener     |               `Function` callback                |      `void`       | Add recording progress listener                       |
 | removeRecordBackListener  |                                                  |      `void`       | Remove recording progress listener                    |
 | addPlayBackListener       |               `Function` callback                |      `void`       | Add playback progress listener                        |
@@ -347,6 +348,13 @@ const onStopPlay = async () => {
 // Seeking
 const seekTo = async (milliseconds: number) => {
   await Sound.seekToPlayer(milliseconds);
+};
+
+// Play only one part of a track
+const playPart = async (uri: string, fromMs: number, toMs: number) => {
+  await Sound.startPlayer(uri);
+  await Sound.setPlaybackEndPosition(toMs);
+  await Sound.seekToPlayer(fromMs);
 };
 
 // Volume control

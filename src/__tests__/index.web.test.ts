@@ -423,6 +423,111 @@ describe('web entry point', () => {
     });
   });
 
+  describe('playback end position', () => {
+    let audio: MockAudio;
+    let sound: ReturnType<typeof createSound>;
+    const onEnd = jest.fn();
+
+    // Moves the clock and the playing audio together.
+    const play = (ms: number) => {
+      for (let i = 0; i < ms; i++) {
+        if (!audio.paused) audio.currentTime += audio.playbackRate / 1000;
+        jest.advanceTimersByTime(1);
+      }
+    };
+
+    beforeEach(async () => {
+      jest.useFakeTimers();
+      sound = createSound();
+      sound.setSubscriptionDuration(5);
+      sound.addPlaybackEndListener(onEnd);
+      await sound.startPlayer('https://example.com/a.mp3');
+      audio = MockAudio.instances[0]!;
+    });
+
+    afterEach(() => {
+      sound.dispose();
+      jest.useRealTimers();
+    });
+
+    const endedAt = () => onEnd.mock.calls.map(([e]) => e.currentPosition);
+
+    it('pauses there, then plays on when resumed', async () => {
+      await sound.setPlaybackEndPosition(300);
+      play(290);
+      expect(audio.paused).toBe(false);
+      play(20);
+      expect(audio.paused).toBe(true);
+      expect(onEnd).toHaveBeenCalledTimes(1);
+      expect(endedAt()[0]).toBeGreaterThanOrEqual(300);
+      expect(endedAt()[0]).toBeLessThan(303);
+      expect(onEnd.mock.calls[0][0].duration).toBe(2000);
+
+      await sound.resumePlayer();
+      play(500);
+      expect(audio.paused).toBe(false);
+      expect(onEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops there again after seeking back', async () => {
+      await sound.setPlaybackEndPosition(300);
+      play(310);
+      await sound.seekToPlayer(100);
+      await sound.resumePlayer();
+      play(190);
+      expect(audio.paused).toBe(false);
+      play(20);
+      expect(audio.paused).toBe(true);
+      expect(onEnd).toHaveBeenCalledTimes(2);
+    });
+
+    it('follows pauses, speed changes and stalled loading', async () => {
+      await sound.setPlaybackEndPosition(600);
+      play(100);
+      await sound.pausePlayer();
+      play(1000);
+      await sound.resumePlayer();
+      await sound.setPlaybackSpeed(2);
+      play(240);
+      expect(audio.paused).toBe(false);
+      jest.advanceTimersByTime(1000); // the audio does not move
+      expect(audio.paused).toBe(false);
+      play(15);
+      expect(audio.paused).toBe(true);
+      expect(onEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('is removed by 0 and by a new track', async () => {
+      await sound.setPlaybackEndPosition(300);
+      await sound.setPlaybackEndPosition(0);
+      play(400);
+      await sound.setPlaybackEndPosition(Infinity);
+      play(100);
+      expect(audio.paused).toBe(false);
+
+      await sound.setPlaybackEndPosition(600);
+      await sound.startPlayer('https://example.com/b.mp3');
+      audio = MockAudio.instances[1]!;
+      play(700);
+      expect(audio.paused).toBe(false);
+      expect(onEnd).not.toHaveBeenCalled();
+    });
+
+    it('does not stop a track that is already past it', async () => {
+      play(500);
+      await sound.setPlaybackEndPosition(300);
+      play(100);
+      expect(audio.paused).toBe(false);
+    });
+
+    it('rejects without a track', async () => {
+      await sound.stopPlayer();
+      await expect(sound.setPlaybackEndPosition(300)).rejects.toThrow(
+        'No active playback'
+      );
+    });
+  });
+
   describe('playback requests', () => {
     let revoke: jest.SpyInstance;
     const respond = (overrides = {}) => ({

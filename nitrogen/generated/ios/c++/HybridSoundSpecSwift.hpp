@@ -193,6 +193,14 @@ namespace margelo::nitro::sound {
       auto __value = std::move(__result.value());
       return __value;
     }
+    inline std::shared_ptr<Promise<std::string>> setPlaybackEndPosition(double positionMs) override {
+      auto __result = _swiftPart.setPlaybackEndPosition(std::forward<decltype(positionMs)>(positionMs));
+      if (__result.hasError()) [[unlikely]] {
+        std::rethrow_exception(__result.error());
+      }
+      auto __value = std::move(__result.value());
+      return __value;
+    }
     inline void setSubscriptionDuration(double sec) override {
       auto __result = _swiftPart.setSubscriptionDuration(std::forward<decltype(sec)>(sec));
       if (__result.hasError()) [[unlikely]] {
