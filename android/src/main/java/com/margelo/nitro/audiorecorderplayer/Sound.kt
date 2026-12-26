@@ -701,6 +701,8 @@ class HybridSound : HybridSoundSpec() {
                                     ) {
                                         playerStartCancellation = null
                                         startPlayTimer()
+                                        // One set just before the start.
+                                        scheduleEndPosition()
                                         true
                                     } else {
                                         false
@@ -962,10 +964,11 @@ class HybridSound : HybridSoundSpec() {
         val duration = player.duration.toDouble()
         val position = player.currentPosition.toDouble()
         handler.post {
-            val isActive = synchronized(mediaPlayerLock) {
-                playerGeneration == generation && mediaPlayer === player
+            // A resume in the meantime has already ended this pause.
+            val isPaused = synchronized(mediaPlayerLock) {
+                playerGeneration == generation && mediaPlayer === player && !player.isPlaying
             }
-            if (!isActive) return@post
+            if (!isPaused) return@post
             playBackListener?.invoke(
                 PlayBackType(isMuted = false, duration = duration, currentPosition = position)
             )
