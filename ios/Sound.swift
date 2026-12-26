@@ -74,6 +74,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
     private var recordBackListener: ((RecordBackType) -> Void)?
     private var recordDataListener: ((RecordDataType) -> Void)?
+    // Whether the current recording started with one. A resume does not begin
+    // to send samples for a recording that sent none before.
+    private var sendsRecordData = false
     private var playBackListener: ((PlayBackType) -> Void)?
     private var playbackEndListener: ((PlaybackEndType) -> Void)?
 
@@ -593,6 +596,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             self.audioRecorder = recorder
             self.startRecordTimer(for: recorder)
             claim.resolve(fileURL.absoluteString)
+            self.sendsRecordData = self.recordDataListener != nil
             self.startRecordDataCapture()
         }
     }
@@ -711,7 +715,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // are not available.
     private func startRecordDataCapture() {
         self.stopRecordDataCapture()
-        guard self.recordDataListener != nil else { return }
+        guard self.sendsRecordData else { return }
         let capture = RecordDataCapture(queue: HybridSound.sessionQueue) { [weak self] capture, samples, sampleRate in
             guard let self = self, self.recordDataCapture === capture,
                   let listener = self.recordDataListener else { return }
@@ -1260,6 +1264,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     public func removeRecordDataListener() throws {
         HybridSound.sessionQueue.async {
             self.recordDataListener = nil
+            self.sendsRecordData = false
             self.stopRecordDataCapture()
         }
     }
