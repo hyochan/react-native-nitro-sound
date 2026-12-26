@@ -1,8 +1,6 @@
 package com.margelo.nitro.sound
 
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
@@ -14,8 +12,10 @@ import android.content.Context
 import com.facebook.react.bridge.ReactApplicationContext
 import com.margelo.nitro.NitroModules
 import com.margelo.nitro.audiorecorderplayer.Logger
+import com.margelo.nitro.core.ArrayBuffer
 import com.margelo.nitro.core.Promise
 import java.io.File
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.Timer
 import java.util.TimerTask
@@ -39,6 +39,16 @@ class HybridSound : HybridSoundSpec() {
         0, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()
     )
 
+    // Runs with the recorder while there is a record data listener. Changed only
+    // on recorderExecutor.
+    @Volatile private var recordDataCapture: RecordDataCapture? = null
+    private var recordDataSource = MediaRecorder.AudioSource.MIC
+    private var recordDataSampleRate = DEFAULT_SAMPLE_RATE
+
+    // Whether the current recording started with a record data listener. A
+    // resume does not begin to send samples for a recording that sent none.
+    private var sendsRecordData = false
+
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingUri: String? = null
@@ -60,6 +70,7 @@ class HybridSound : HybridSoundSpec() {
     private var endPositionTimer: Timer? = null
 
     private var recordBackListener: ((recordingMeta: RecordBackType) -> Unit)? = null
+    @Volatile private var recordDataListener: ((data: RecordDataType) -> Unit)? = null
     private var playBackListener: ((playbackMeta: PlayBackType) -> Unit)? = null
     private var playbackEndListener: ((playbackEndMeta: PlaybackEndType) -> Unit)? = null
 
@@ -124,6 +135,8 @@ class HybridSound : HybridSoundSpec() {
 
       private const val SILENCE_CHECK_INTERVAL_MS = 20L
 
+      private const val DEFAULT_SAMPLE_RATE = 48000
+
       private const val MICROPHONE_SILENCED_MESSAGE =
           "Microphone is in use by another app; the recording would be silent"
     }
@@ -150,6 +163,9 @@ class HybridSound : HybridSoundSpec() {
             AVSampleRateKeyIOS = null
         )
 
+        // A listener added while this start waits is for the next recording.
+        val hadDataListener = recordDataListener != null
+
         // Runs after every earlier recorder call on this instance has settled,
         // and before any later one starts.
         recorderExecutor.execute {
@@ -175,6 +191,7 @@ class HybridSound : HybridSoundSpec() {
                 currentRecordingPath = null
                 isRecorderPaused = false
                 handler.post { stopRecordTimer() }
+                stopRecordDataCapture()
                 runCatching { previous.stop() }
                 previous.release()
             }
@@ -211,6 +228,7 @@ class HybridSound : HybridSoundSpec() {
                     null -> MediaRecorder.AudioSource.MIC
                 }
                 setAudioSource(audioSource)
+                recordDataSource = audioSource
 
                 // Set output format
                 val outputFormat = when (sanitizedAudioSets?.OutputFormatAndroid) {
@@ -281,6 +299,7 @@ class HybridSound : HybridSoundSpec() {
                 // Apply settings with explicit overrides taking precedence
                 val samplingRate = sanitizedAudioSets?.AudioSamplingRate?.toInt() ?: defaults?.samplingRate
                 samplingRate?.let { setAudioSamplingRate(it) }
+                recordDataSampleRate = samplingRate ?: DEFAULT_SAMPLE_RATE
 
                 val channels = sanitizedAudioSets?.AudioChannels?.toInt() ?: defaults?.channels
                 channels?.let { setAudioChannels(it) }
@@ -321,6 +340,8 @@ class HybridSound : HybridSoundSpec() {
                     startRecordTimer()
                     promise.resolve(fileUri)
                 }
+                sendsRecordData = hadDataListener && recordDataListener != null
+                startRecordDataCapture()
             } catch (e: Exception) {
                 // A recorder whose setup or start() threw was never adopted;
                 // release it so it doesn't keep holding the audio input.
@@ -331,6 +352,42 @@ class HybridSound : HybridSoundSpec() {
         }
 
         return promise
+    }
+
+    // Runs on recorderExecutor. The recording itself does not need the samples,
+    // so it goes on when they are not available. Before Android 10 a second
+    // reader could take the microphone away from the recording.
+    private fun startRecordDataCapture() {
+        stopRecordDataCapture()
+        if (!sendsRecordData) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Logger.w("Record data needs Android 10 or later")
+            return
+        }
+        val sampleRate = recordDataSampleRate
+        lateinit var capture: RecordDataCapture
+        capture = RecordDataCapture(recordDataSource, sampleRate) { samples, count ->
+            val buffer = ArrayBuffer.allocate(count * Float.SIZE_BYTES)
+            buffer.getBuffer(false).order(ByteOrder.nativeOrder()).asFloatBuffer()
+                .put(samples, 0, count)
+            handler.post {
+                if (recordDataCapture === capture) {
+                    recordDataListener?.invoke(RecordDataType(buffer, sampleRate.toDouble()))
+                }
+            }
+        }
+        recordDataCapture = capture
+        try {
+            capture.start()
+        } catch (e: Exception) {
+            recordDataCapture = null
+            Logger.w("Record data is not available", e)
+        }
+    }
+
+    private fun stopRecordDataCapture() {
+        recordDataCapture?.stop()
+        recordDataCapture = null
     }
 
     // A start that replaced a recording and then failed leaves nothing
@@ -376,6 +433,7 @@ class HybridSound : HybridSoundSpec() {
                 recorder.pause()
                 pausedRecordTime = SystemClock.elapsedRealtime() - recordStartTime
                 isRecorderPaused = true
+                stopRecordDataCapture()
                 endRecordTimer { promise.resolve("Recorder paused") }
             } catch (e: Exception) {
                 handler.post { promise.reject(e) }
@@ -397,6 +455,7 @@ class HybridSound : HybridSoundSpec() {
                     startRecordTimer()
                     promise.resolve("Recorder resumed")
                 }
+                startRecordDataCapture()
             } catch (e: Exception) {
                 handler.post { promise.reject(e) }
             }
@@ -422,6 +481,7 @@ class HybridSound : HybridSoundSpec() {
             mediaRecorder = null
             currentRecordingPath = null
             isRecorderPaused = false
+            stopRecordDataCapture()
 
             try {
                 recorder.apply {
@@ -962,6 +1022,18 @@ class HybridSound : HybridSoundSpec() {
         recordBackListener = null
     }
 
+    override fun addRecordDataListener(callback: (data: RecordDataType) -> Unit) {
+        recordDataListener = callback
+    }
+
+    override fun removeRecordDataListener() {
+        recordDataListener = null
+        recorderExecutor.execute {
+            sendsRecordData = false
+            stopRecordDataCapture()
+        }
+    }
+
     override fun addPlayBackListener(callback: (playbackMeta: PlayBackType) -> Unit) {
         playBackListener = callback
     }
@@ -1007,6 +1079,7 @@ class HybridSound : HybridSoundSpec() {
     override fun dispose() {
         // First, so no event of the work ended below follows dispose().
         removeRecordBackListener()
+        removeRecordDataListener()
         removePlayBackListener()
         removePlaybackEndListener()
 

@@ -427,6 +427,33 @@ open class HybridSoundSpec_cxx {
   }
   
   @inline(__always)
+  public final func addRecordDataListener(callback: bridge.Func_void_RecordDataType) -> bridge.Result_void_ {
+    do {
+      try self.__implementation.addRecordDataListener(callback: { () -> (RecordDataType) -> Void in
+        let __wrappedFunction = bridge.wrap_Func_void_RecordDataType(callback)
+        return { (__data: RecordDataType) -> Void in
+          __wrappedFunction.call(__data)
+        }
+      }())
+      return bridge.create_Result_void_()
+    } catch (let __error) {
+      let __exceptionPtr = __error.toCpp()
+      return bridge.create_Result_void_(__exceptionPtr)
+    }
+  }
+  
+  @inline(__always)
+  public final func removeRecordDataListener() -> bridge.Result_void_ {
+    do {
+      try self.__implementation.removeRecordDataListener()
+      return bridge.create_Result_void_()
+    } catch (let __error) {
+      let __exceptionPtr = __error.toCpp()
+      return bridge.create_Result_void_(__exceptionPtr)
+    }
+  }
+  
+  @inline(__always)
   public final func addPlayBackListener(callback: bridge.Func_void_PlayBackType) -> bridge.Result_void_ {
     do {
       try self.__implementation.addPlayBackListener(callback: { () -> (PlayBackType) -> Void in

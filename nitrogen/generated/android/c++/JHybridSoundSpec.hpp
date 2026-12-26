@@ -69,6 +69,8 @@ namespace margelo::nitro::sound {
     void setSubscriptionDuration(double sec) override;
     void addRecordBackListener(const std::function<void(const RecordBackType& /* recordingMeta */)>& callback) override;
     void removeRecordBackListener() override;
+    void addRecordDataListener(const std::function<void(const RecordDataType& /* data */)>& callback) override;
+    void removeRecordDataListener() override;
     void addPlayBackListener(const std::function<void(const PlayBackType& /* playbackMeta */)>& callback) override;
     void removePlayBackListener() override;
     void addPlaybackEndListener(const std::function<void(const PlaybackEndType& /* playbackEndMeta */)>& callback) override;

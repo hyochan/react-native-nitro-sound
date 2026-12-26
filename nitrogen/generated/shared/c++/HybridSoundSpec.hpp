@@ -17,6 +17,8 @@
 namespace margelo::nitro::sound { struct AudioSet; }
 // Forward declaration of `RecordBackType` to properly resolve imports.
 namespace margelo::nitro::sound { struct RecordBackType; }
+// Forward declaration of `RecordDataType` to properly resolve imports.
+namespace margelo::nitro::sound { struct RecordDataType; }
 // Forward declaration of `PlayBackType` to properly resolve imports.
 namespace margelo::nitro::sound { struct PlayBackType; }
 // Forward declaration of `PlaybackEndType` to properly resolve imports.
@@ -29,6 +31,7 @@ namespace margelo::nitro::sound { struct PlaybackEndType; }
 #include <unordered_map>
 #include "RecordBackType.hpp"
 #include <functional>
+#include "RecordDataType.hpp"
 #include "PlayBackType.hpp"
 #include "PlaybackEndType.hpp"
 
@@ -78,6 +81,8 @@ namespace margelo::nitro::sound {
       virtual void setSubscriptionDuration(double sec) = 0;
       virtual void addRecordBackListener(const std::function<void(const RecordBackType& /* recordingMeta */)>& callback) = 0;
       virtual void removeRecordBackListener() = 0;
+      virtual void addRecordDataListener(const std::function<void(const RecordDataType& /* data */)>& callback) = 0;
+      virtual void removeRecordDataListener() = 0;
       virtual void addPlayBackListener(const std::function<void(const PlayBackType& /* playbackMeta */)>& callback) = 0;
       virtual void removePlayBackListener() = 0;
       virtual void addPlaybackEndListener(const std::function<void(const PlaybackEndType& /* playbackEndMeta */)>& callback) = 0;

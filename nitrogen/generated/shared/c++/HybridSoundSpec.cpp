@@ -29,6 +29,8 @@ namespace margelo::nitro::sound {
       prototype.registerHybridMethod("setSubscriptionDuration", &HybridSoundSpec::setSubscriptionDuration);
       prototype.registerHybridMethod("addRecordBackListener", &HybridSoundSpec::addRecordBackListener);
       prototype.registerHybridMethod("removeRecordBackListener", &HybridSoundSpec::removeRecordBackListener);
+      prototype.registerHybridMethod("addRecordDataListener", &HybridSoundSpec::addRecordDataListener);
+      prototype.registerHybridMethod("removeRecordDataListener", &HybridSoundSpec::removeRecordDataListener);
       prototype.registerHybridMethod("addPlayBackListener", &HybridSoundSpec::addPlayBackListener);
       prototype.registerHybridMethod("removePlayBackListener", &HybridSoundSpec::removePlayBackListener);
       prototype.registerHybridMethod("addPlaybackEndListener", &HybridSoundSpec::addPlaybackEndListener);

@@ -95,6 +95,19 @@ abstract class HybridSoundSpec: HybridObject() {
   @Keep
   abstract fun removeRecordBackListener(): Unit
   
+  abstract fun addRecordDataListener(callback: (data: RecordDataType) -> Unit): Unit
+  
+  @DoNotStrip
+  @Keep
+  private fun addRecordDataListener_cxx(callback: Func_void_RecordDataType): Unit {
+    val __result = addRecordDataListener(callback)
+    return __result
+  }
+  
+  @DoNotStrip
+  @Keep
+  abstract fun removeRecordDataListener(): Unit
+  
   abstract fun addPlayBackListener(callback: (playbackMeta: PlayBackType) -> Unit): Unit
   
   @DoNotStrip

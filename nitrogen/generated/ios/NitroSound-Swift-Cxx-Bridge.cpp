@@ -38,6 +38,14 @@ namespace margelo::nitro::sound::bridge::swift {
     };
   }
   
+  // pragma MARK: std::function<void(const RecordDataType& /* data */)>
+  Func_void_RecordDataType create_Func_void_RecordDataType(void* NON_NULL swiftClosureWrapper) noexcept {
+    auto swiftClosure = NitroSound::Func_void_RecordDataType::fromUnsafe(swiftClosureWrapper);
+    return [swiftClosure = std::move(swiftClosure)](const RecordDataType& data) mutable -> void {
+      swiftClosure.call(data);
+    };
+  }
+  
   // pragma MARK: std::function<void(const PlayBackType& /* playbackMeta */)>
   Func_void_PlayBackType create_Func_void_PlayBackType(void* NON_NULL swiftClosureWrapper) noexcept {
     auto swiftClosure = NitroSound::Func_void_PlayBackType::fromUnsafe(swiftClosureWrapper);

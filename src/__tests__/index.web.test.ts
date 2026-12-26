@@ -423,6 +423,135 @@ describe('web entry point', () => {
     });
   });
 
+  describe('record data', () => {
+    const nodes: any[] = [];
+    let addModule: jest.Mock;
+
+    beforeEach(() => {
+      nodes.length = 0;
+      addModule = jest.fn(async () => {});
+      (global as any).AudioContext = jest.fn(() => ({
+        state: 'running',
+        sampleRate: 48000,
+        destination: {},
+        audioWorklet: { addModule },
+        close: jest.fn(async () => {}),
+        createMediaStreamSource: () => ({
+          connect: jest.fn(),
+          disconnect: jest.fn(),
+        }),
+      }));
+      (global as any).AudioWorkletNode = class {
+        port: any = { postMessage: jest.fn() };
+        connect = jest.fn();
+        disconnect = jest.fn();
+        constructor() {
+          nodes.push(this);
+        }
+        send(...values: number[]) {
+          this.port.onmessage?.({ data: Float32Array.from(values) });
+        }
+      };
+    });
+
+    afterEach(() => {
+      delete (global as any).AudioContext;
+      delete (global as any).AudioWorkletNode;
+    });
+
+    const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    it('sends the samples of a running recording only', async () => {
+      const sound = createSound();
+      const onData = jest.fn();
+      sound.addRecordDataListener(onData);
+      await sound.startRecorder();
+      await flush();
+
+      nodes[0].send(0.5, -0.5);
+      expect(onData).toHaveBeenCalledTimes(1);
+      const { samples, sampleRate } = onData.mock.calls[0][0];
+      expect(sampleRate).toBe(48000);
+      expect([...new Float32Array(samples)]).toEqual([0.5, -0.5]);
+
+      await sound.pauseRecorder();
+      nodes[0].send(1);
+      expect(onData).toHaveBeenCalledTimes(1);
+      await sound.resumeRecorder();
+      await flush();
+      // Read before or during the pause
+      nodes[0].send(1);
+      expect(onData).toHaveBeenCalledTimes(1);
+      nodes[1].send(1);
+      expect(onData).toHaveBeenCalledTimes(2);
+
+      await sound.stopRecorder();
+      nodes[1].send(1);
+      expect(onData).toHaveBeenCalledTimes(2);
+      for (const node of nodes) {
+        expect(node.disconnect).toHaveBeenCalled();
+        expect(node.port.postMessage).toHaveBeenCalledWith('stop');
+      }
+      sound.dispose();
+    });
+
+    it('sends nothing to a listener added after the start', async () => {
+      const sound = createSound();
+      const starting = sound.startRecorder();
+      sound.addRecordDataListener(jest.fn());
+      await starting;
+      await sound.pauseRecorder();
+      await sound.resumeRecorder();
+      await flush();
+      expect(nodes).toHaveLength(0);
+      sound.dispose();
+    });
+
+    it('stops when the listener is removed', async () => {
+      const sound = createSound();
+      const onData = jest.fn();
+      sound.addRecordDataListener(onData);
+      await sound.startRecorder();
+      await flush();
+      sound.removeRecordDataListener();
+      nodes[0].send(1);
+      expect(onData).not.toHaveBeenCalled();
+      sound.dispose();
+    });
+
+    it('starts no capture without a listener or after a quick stop', async () => {
+      const sound = createSound();
+      await sound.startRecorder();
+      await sound.stopRecorder();
+      await flush();
+      expect(addModule).not.toHaveBeenCalled();
+
+      sound.addRecordDataListener(jest.fn());
+      await sound.startRecorder();
+      await sound.stopRecorder();
+      await flush();
+      expect(nodes).toHaveLength(0);
+      sound.dispose();
+    });
+
+    it('still records when the samples are not available', async () => {
+      const consoleWarn = jest
+        .spyOn(console, 'warn')
+        .mockImplementation(() => undefined);
+      addModule.mockRejectedValue(new Error('blocked'));
+      const sound = createSound();
+      sound.addRecordDataListener(jest.fn());
+      await expect(sound.startRecorder()).resolves.toBe(
+        'recording_in_progress'
+      );
+      await flush();
+      expect(consoleWarn).toHaveBeenCalled();
+      await expect(sound.stopRecorder()).resolves.toMatch(/^blob:/);
+      sound.dispose();
+      consoleWarn.mockRestore();
+    });
+  });
+
   describe('playback end position', () => {
     let audio: MockAudio;
     let sound: ReturnType<typeof createSound>;

@@ -32,6 +32,10 @@ namespace margelo::nitro::sound { enum class AudioEncoderAndroidType; }
 namespace margelo::nitro::sound { enum class AudioQualityType; }
 // Forward declaration of `RecordBackType` to properly resolve imports.
 namespace margelo::nitro::sound { struct RecordBackType; }
+// Forward declaration of `RecordDataType` to properly resolve imports.
+namespace margelo::nitro::sound { struct RecordDataType; }
+// Forward declaration of `ArrayBufferHolder` to properly resolve imports.
+namespace NitroModules { class ArrayBufferHolder; }
 // Forward declaration of `PlayBackType` to properly resolve imports.
 namespace margelo::nitro::sound { struct PlayBackType; }
 // Forward declaration of `PlaybackEndType` to properly resolve imports.
@@ -52,6 +56,9 @@ namespace margelo::nitro::sound { struct PlaybackEndType; }
 #include <unordered_map>
 #include "RecordBackType.hpp"
 #include <functional>
+#include "RecordDataType.hpp"
+#include <NitroModules/ArrayBuffer.hpp>
+#include <NitroModules/ArrayBufferHolder.hpp>
 #include "PlayBackType.hpp"
 #include "PlaybackEndType.hpp"
 
@@ -215,6 +222,18 @@ namespace margelo::nitro::sound {
     }
     inline void removeRecordBackListener() override {
       auto __result = _swiftPart.removeRecordBackListener();
+      if (__result.hasError()) [[unlikely]] {
+        std::rethrow_exception(__result.error());
+      }
+    }
+    inline void addRecordDataListener(const std::function<void(const RecordDataType& /* data */)>& callback) override {
+      auto __result = _swiftPart.addRecordDataListener(callback);
+      if (__result.hasError()) [[unlikely]] {
+        std::rethrow_exception(__result.error());
+      }
+    }
+    inline void removeRecordDataListener() override {
+      auto __result = _swiftPart.removeRecordDataListener();
       if (__result.hasError()) [[unlikely]] {
         std::rethrow_exception(__result.error());
       }
