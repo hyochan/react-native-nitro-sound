@@ -62,14 +62,14 @@ export function useSoundRecorderWithStates(
   const pauseRecorder = useCallback<typeof pauseBase>(
     async () =>
       settle(pauseBase(), () =>
-        setState((s) => ({ ...s, isRecording: false, isRecordingPaused: true }))
+        setState((s) => ({ ...s, isRecordingPaused: true }))
       ),
     [pauseBase, settle]
   );
   const resumeRecorder = useCallback<typeof resumeBase>(
     async () =>
       settle(resumeBase(), () =>
-        setState((s) => ({ ...s, isRecording: true, isRecordingPaused: false }))
+        setState((s) => ({ ...s, isRecordingPaused: false }))
       ),
     [resumeBase, settle]
   );
@@ -88,6 +88,15 @@ export function useSoundRecorderWithStates(
     setState((s) => ({ ...s, isRecording: false, isRecordingPaused: false }));
   }, [disposeBase, invalidate]);
 
+  // A progress update can still arrive just after a pause, so the pause decides.
+  const reportedState = useMemo(
+    () => ({
+      ...state,
+      isRecording: state.isRecording && !state.isRecordingPaused,
+    }),
+    [state]
+  );
+
   return useMemo(
     () => ({
       ...base,
@@ -96,7 +105,7 @@ export function useSoundRecorderWithStates(
       resumeRecorder,
       stopRecorder,
       dispose,
-      state,
+      state: reportedState,
     }),
     [
       base,
@@ -105,7 +114,7 @@ export function useSoundRecorderWithStates(
       resumeRecorder,
       stopRecorder,
       dispose,
-      state,
+      reportedState,
     ]
   );
 }

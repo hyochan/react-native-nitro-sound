@@ -83,22 +83,6 @@ export function useSoundWithStates(
       },
     [base, settle]
   );
-  const pauseRecorder: UseSound['pauseRecorder'] = useMemo(
-    () => async () => {
-      return settle(base.pauseRecorder(), () =>
-        setState((s) => ({ ...s, isRecording: false }))
-      );
-    },
-    [base, settle]
-  );
-  const resumeRecorder: UseSound['resumeRecorder'] = useMemo(
-    () => async () => {
-      return settle(base.resumeRecorder(), () =>
-        setState((s) => ({ ...s, isRecording: true }))
-      );
-    },
-    [base, settle]
-  );
   const stopRecorder: UseSound['stopRecorder'] = useMemo(
     () => async () => {
       // No recorder is left after a failed stop either.
@@ -163,8 +147,13 @@ export function useSoundWithStates(
   );
 
   const { isRecordingPaused } = base.state;
+  // A progress update can still arrive just after a pause, so the pause decides.
   const stateWithPause = useMemo(
-    () => ({ ...state, isRecordingPaused }),
+    () => ({
+      ...state,
+      isRecording: state.isRecording && !isRecordingPaused,
+      isRecordingPaused,
+    }),
     [state, isRecordingPaused]
   );
 
@@ -172,8 +161,6 @@ export function useSoundWithStates(
     () => ({
       ...base,
       startRecorder,
-      pauseRecorder,
-      resumeRecorder,
       stopRecorder,
       startPlayer,
       pausePlayer,
@@ -186,8 +173,6 @@ export function useSoundWithStates(
     [
       base,
       startRecorder,
-      pauseRecorder,
-      resumeRecorder,
       stopRecorder,
       startPlayer,
       pausePlayer,

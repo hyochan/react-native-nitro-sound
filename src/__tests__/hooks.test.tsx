@@ -292,6 +292,11 @@ describe('hooks', () => {
         await run(() => result.current.pauseRecorder());
         expect(isPaused()).toBe(true);
         expect(isRecording()).toBe(false);
+        // An update that was already on its way.
+        act(() =>
+          latest().record?.({ isRecording: true, currentPosition: 20 })
+        );
+        expect(isRecording()).toBe(false);
       };
 
       await pause();
