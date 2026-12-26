@@ -11,6 +11,10 @@ import android.net.Uri
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.sin
 
 // Mixes audio files into one stereo M4A file. It decodes, mixes and encodes a
 // block at a time, so the length of the tracks does not matter for memory.
@@ -24,7 +28,7 @@ internal class AudioMixer(private val context: Context) {
         val readers = mutableListOf<TrackReader>()
         try {
             tracks.forEach { readers += TrackReader(context, it) }
-            val sampleRate = readers.maxOf { it.sampleRate }.coerceIn(8000, 48000)
+            val sampleRate = readers.maxOf { it.sampleRate }.coerceIn(8000, MAX_SAMPLE_RATE)
             StereoEncoder(temporary, sampleRate).use { encoder ->
                 writeMix(readers, sampleRate, encoder)
                 encoder.finish()
@@ -52,8 +56,9 @@ internal class AudioMixer(private val context: Context) {
         }
     }
 
-    private companion object {
-        const val BLOCK_FRAMES = 1024
+    companion object {
+        const val MAX_SAMPLE_RATE = 48000
+        private const val BLOCK_FRAMES = 1024
     }
 }
 
@@ -74,12 +79,18 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
     private var leftGains = FloatArray(0)
     private var rightGains = FloatArray(0)
 
-    // The decoded block being read, as stereo frames, and the last frame of the
-    // block before it, which the first frames of this one continue from.
+    // The decoded block being read, as stereo frames, after the last `kept`
+    // frames of the ones before it.
     private var block = FloatArray(0)
     private var blockFrames = 0
     private var blockStart = 0L
-    private val previous = FloatArray(2)
+    private var kept = 0
+
+    // Only used when the rate of the mix differs. A frame of the mix is a
+    // weighted sum of `reach` frames on each side of its place in the track,
+    // which leaves out the tones that the lower rate of the two cannot hold.
+    private var reach = 0
+    private var weights = arrayOfNulls<FloatArray>(0)
 
     init {
         try {
@@ -114,36 +125,50 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
         for (i in 0 until count) {
             val frame = position + i - offset
             if (frame < 0) continue
-            val source = frame.toDouble() * sampleRate / mixRate
-            val whole = source.toLong()
-            // Interpolates between two frames when the rates differ.
-            val part = (source - whole).toFloat()
-            if (!seek(whole)) return i
-            val left = sample(whole, 0)
-            val right = sample(whole, 1)
-            if (part == 0f || !seek(whole + 1)) {
-                mix[i * 2] += left * track.volume
-                mix[i * 2 + 1] += right * track.volume
+            val source = frame * sampleRate / mixRate
+            readUntil(source + reach)
+            if (source >= blockStart + blockFrames) return i
+            val index = (source - blockStart).toInt() + kept
+            var left = 0f
+            var right = 0f
+            if (sampleRate == mixRate) {
+                left = block[index * 2]
+                right = block[index * 2 + 1]
             } else {
-                mix[i * 2] += (left + (sample(whole + 1, 0) - left) * part) * track.volume
-                mix[i * 2 + 1] += (right + (sample(whole + 1, 1) - right) * part) * track.volume
+                val weights = weightsFor((frame * sampleRate % mixRate).toInt(), mixRate)
+                val first = index - reach + 1
+                // The track is silent after its end.
+                for (j in 0 until minOf(weights.size, kept + blockFrames - first)) {
+                    left += block[(first + j) * 2] * weights[j]
+                    right += block[(first + j) * 2 + 1] * weights[j]
+                }
             }
+            mix[i * 2] += left * track.volume
+            mix[i * 2 + 1] += right * track.volume
         }
         return count
     }
 
-    // Reads on until `frame` is in the current block. Frames are asked for in
-    // order, at most one back.
-    private fun seek(frame: Long): Boolean {
-        while (frame >= blockStart + blockFrames) {
-            if (!readBlock()) return false
+    // The weights for a place `part / mixRate` after a frame: a low-pass filter
+    // (a sinc in a Blackman window) around that place.
+    private fun weightsFor(part: Int, mixRate: Int): FloatArray {
+        if (weights.size != mixRate) weights = arrayOfNulls(mixRate)
+        weights[part]?.let { return it }
+        val cutoff = minOf(1.0, mixRate.toDouble() / sampleRate) * PASSED
+        val values = DoubleArray(reach * 2) {
+            val distance = it - reach + 1 - part.toDouble() / mixRate
+            val x = PI * cutoff * distance
+            val angle = PI * distance / reach
+            (if (x == 0.0) 1.0 else sin(x) / x) * (0.42 + 0.5 * cos(angle) + 0.08 * cos(2 * angle))
         }
-        return true
+        val sum = values.sum()
+        return FloatArray(values.size) { (values[it] / sum).toFloat() }.also { weights[part] = it }
     }
 
-    private fun sample(frame: Long, channel: Int): Float {
-        val index = (frame - blockStart).toInt()
-        return if (index < 0) previous[channel] else block[index * 2 + channel]
+    // Reads on until `frame` is in the current block or the track ends. Frames
+    // are asked for in order, so the kept ones reach back far enough.
+    private fun readUntil(frame: Long) {
+        while (frame >= blockStart + blockFrames && readBlock()) Unit
     }
 
     // Replaces the block with the next one. Returns false, keeping it, at the
@@ -217,14 +242,18 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
 
     // Mono plays on both sides, and more than two channels are mixed to two.
     private fun useSamples(buffer: ByteBuffer) {
-        if (blockFrames > 0) {
-            previous[0] = block[(blockFrames - 1) * 2]
-            previous[1] = block[(blockFrames - 1) * 2 + 1]
+        if (kept == 0) {
+            reach = ceil(REACH * maxOf(1.0, sampleRate.toDouble() / AudioMixer.MAX_SAMPLE_RATE)).toInt()
+            kept = reach * 2
+            block = FloatArray(kept * 2)
         }
-        blockStart += blockFrames
         val sampleBytes = if (isFloat) Float.SIZE_BYTES else Short.SIZE_BYTES
-        blockFrames = buffer.remaining() / (sampleBytes * channels)
-        if (block.size < blockFrames * 2) block = FloatArray(blockFrames * 2)
+        val frames = buffer.remaining() / (sampleBytes * channels)
+        val last = block
+        if (block.size < (kept + frames) * 2) block = FloatArray((kept + frames) * 2)
+        System.arraycopy(last, blockFrames * 2, block, 0, kept * 2)
+        blockStart += blockFrames
+        blockFrames = frames
         if (channels > 2) {
             for (i in 0 until blockFrames) {
                 var left = 0f
@@ -234,15 +263,15 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
                     left += value * leftGains[channel]
                     right += value * rightGains[channel]
                 }
-                block[i * 2] = left
-                block[i * 2 + 1] = right
+                block[(kept + i) * 2] = left
+                block[(kept + i) * 2 + 1] = right
             }
             return
         }
         val right = if (channels > 1) 1 else 0
         for (i in 0 until blockFrames) {
-            block[i * 2] = read(buffer, i * channels)
-            block[i * 2 + 1] = read(buffer, i * channels + right)
+            block[(kept + i) * 2] = read(buffer, i * channels)
+            block[(kept + i) * 2 + 1] = read(buffer, i * channels + right)
         }
     }
 
@@ -262,6 +291,10 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
     private companion object {
         const val TIMEOUT_US = 10_000L
         const val SHARED_GAIN = 0.7071f
+
+        // The filter passes tones up to about 0.8 of what the rate can hold.
+        const val REACH = 24
+        const val PASSED = 0.9
 
         // What a side does not play: the channels of the other side, and the
         // bass channel, as is usual. Both play the rest, such as the center.
