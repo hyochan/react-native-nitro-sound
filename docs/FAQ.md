@@ -76,7 +76,7 @@ await sound.startRecorder();
 
 - Events arrive many times per second, and their size and sample rate depend on the platform and device. A paused recording sends none. Keep the callback short, and do not set React state from every event.
 - If the samples are not available, the recording goes on without them. Android needs version 10 or later. On Web, the browser must support `AudioWorklet`, and a content security policy must allow `blob:` scripts.
-- The samples come from a second reader next to the recording, so they do not match the file sample by sample.
+- The samples come from a second reader next to the recording, so they do not match the file sample by sample. The last fraction of a second before a pause or stop may not arrive; the file has it.
 - There is no such event for playback.
 
 To get the frequency of a voice, look for the shortest time after which the sound repeats:
