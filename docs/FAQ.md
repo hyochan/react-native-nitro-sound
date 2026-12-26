@@ -40,6 +40,22 @@ iOS pauses playback and recording when something interrupts the audio session, f
 
 Nothing restarts on its own, and no event reports the interruption, so `state.isPlaying` and `state.isRecording` of the hooks keep their last value. Progress updates stop until you resume. If a screen enables its Resume button only while `state.isPlaying` is `false`, call `pausePlayer()` when the app becomes active again after an interruption: it resolves for an interrupted player and updates the state.
 
+## Playing audio while recording (#381)
+
+You can record a voice over a backing track. Use one instance from `createSound()` to play and another to record, in either order:
+
+```ts
+const track = createSound();
+const voice = createSound();
+
+await track.startPlayer(trackUri);
+await voice.startRecorder();
+```
+
+The recording is a separate file with what the microphone picks up. The module does not mix the two files into one; do that with an audio tool or on a server. Without headphones, the microphone also records the track from the speaker.
+
+On iOS, version 0.2.28 and earlier record silence once a track starts during a recording. There, start the track before the recording.
+
 ## Android: recording while another app uses the microphone (#614)
 
 Since Android 10, starting a recording does not fail when another app holds the microphone, for example during a phone call. The system lets the recording start but silences it, so the file contains only silence. On Android 10 and later, `startRecorder()` checks for this right after the recording starts. If the system reports the recording as silenced, `startRecorder()` deletes the empty file and rejects with `Microphone is in use by another app; the recording would be silent`, much as iOS fails when it cannot activate the audio session. Android can also refuse the start itself, and `startRecorder()` then rejects with the system's error (for example, `start failed`).
