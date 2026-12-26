@@ -140,6 +140,16 @@ export interface RecordDataType {
   sampleRate: number;
 }
 
+export interface AudioMixTrack {
+  // A file path or file:// URI. Also content:// on Android, and any URL the
+  // page can fetch on Web.
+  uri: string;
+  // Where the track starts in the mix (ms).
+  startMs: number;
+  // From 0 to 1.
+  volume: number;
+}
+
 export type RecordBackListener = (recordingMeta: RecordBackType) => void;
 export type RecordDataListener = (data: RecordDataType) => void;
 export type PlayBackListener = (playbackMeta: PlayBackType) => void;
@@ -192,6 +202,10 @@ export interface Sound extends HybridObject<{
     callback: (playbackEndMeta: PlaybackEndType) => void
   ): void;
   removePlaybackEndListener(): void;
+
+  // Mixes audio files into a new one and resolves with its URI. It does not
+  // use the player or the recorder.
+  mixAudio(tracks: AudioMixTrack[], outputUri?: string): Promise<string>;
 
   // Utility methods
   mmss(secs: number): string;

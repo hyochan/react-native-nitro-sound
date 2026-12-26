@@ -40,6 +40,8 @@ namespace NitroModules { class ArrayBufferHolder; }
 namespace margelo::nitro::sound { struct PlayBackType; }
 // Forward declaration of `PlaybackEndType` to properly resolve imports.
 namespace margelo::nitro::sound { struct PlaybackEndType; }
+// Forward declaration of `AudioMixTrack` to properly resolve imports.
+namespace margelo::nitro::sound { struct AudioMixTrack; }
 
 #include <string>
 #include <NitroModules/Promise.hpp>
@@ -61,6 +63,8 @@ namespace margelo::nitro::sound { struct PlaybackEndType; }
 #include <NitroModules/ArrayBufferHolder.hpp>
 #include "PlayBackType.hpp"
 #include "PlaybackEndType.hpp"
+#include "AudioMixTrack.hpp"
+#include <vector>
 
 #include "NitroSound-Swift-Cxx-Umbrella.hpp"
 
@@ -261,6 +265,14 @@ namespace margelo::nitro::sound {
       if (__result.hasError()) [[unlikely]] {
         std::rethrow_exception(__result.error());
       }
+    }
+    inline std::shared_ptr<Promise<std::string>> mixAudio(const std::vector<AudioMixTrack>& tracks, const std::optional<std::string>& outputUri) override {
+      auto __result = _swiftPart.mixAudio(tracks, outputUri);
+      if (__result.hasError()) [[unlikely]] {
+        std::rethrow_exception(__result.error());
+      }
+      auto __value = std::move(__result.value());
+      return __value;
     }
     inline std::string mmss(double secs) override {
       auto __result = _swiftPart.mmss(std::forward<decltype(secs)>(secs));

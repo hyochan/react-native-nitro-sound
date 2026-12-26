@@ -19,6 +19,7 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.Timer
 import java.util.TimerTask
+import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -1051,6 +1052,25 @@ class HybridSound : HybridSoundSpec() {
     override fun removePlaybackEndListener() {
         handler.post {
             playbackEndListener = null
+        }
+    }
+
+    override fun mixAudio(tracks: Array<AudioMixTrack>, outputUri: String?): Promise<String> {
+        return Promise.parallel {
+            if (tracks.isEmpty()) throw Exception("No tracks to mix")
+            for (track in tracks) {
+                if (!(track.startMs >= 0 && track.startMs.isFinite())) {
+                    throw Exception("Invalid startMs: ${track.startMs}")
+                }
+                if (track.volume !in 0.0..1.0) throw Exception("Invalid volume: ${track.volume}")
+            }
+            val output = outputUri?.let { File(toFilePath(it)) }
+                ?: File(context.filesDir, "sound_mix_${UUID.randomUUID()}.m4a")
+            AudioMixer(context).mix(
+                tracks.map { AudioMixer.Track(it.uri, it.startMs, it.volume.toFloat()) },
+                output
+            )
+            Uri.fromFile(output).toString()
         }
     }
 

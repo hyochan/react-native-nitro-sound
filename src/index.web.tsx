@@ -1,11 +1,13 @@
 import type {
   Sound as SoundType,
   AudioSet,
+  AudioMixTrack,
   RecordBackType,
   RecordDataType,
   PlayBackType,
   PlaybackEndType,
 } from './specs/Sound.nitro';
+import { mixAudio } from './utils/mixAudio.web';
 import { startRecordDataCapture } from './utils/recordDataCapture.web';
 import type { RecordDataCapture } from './utils/recordDataCapture.web';
 import { setSoundFactory } from './utils/sound';
@@ -474,6 +476,22 @@ class SoundWebImpl implements SoundType {
 
   removePlaybackEndListener(): void {
     this.playbackEndListener = null;
+  }
+
+  async mixAudio(
+    tracks: AudioMixTrack[],
+    _outputUri?: string
+  ): Promise<string> {
+    if (tracks.length === 0) throw new Error('No tracks to mix');
+    for (const { startMs, volume } of tracks) {
+      if (!(startMs >= 0 && Number.isFinite(startMs))) {
+        throw new Error(`Invalid startMs: ${startMs}`);
+      }
+      if (!(volume >= 0 && volume <= 1)) {
+        throw new Error(`Invalid volume: ${volume}`);
+      }
+    }
+    return mixAudio(tracks);
   }
 
   // Utility methods

@@ -136,6 +136,10 @@ abstract class HybridSoundSpec: HybridObject() {
   
   @DoNotStrip
   @Keep
+  abstract fun mixAudio(tracks: Array<AudioMixTrack>, outputUri: String?): Promise<String>
+  
+  @DoNotStrip
+  @Keep
   abstract fun mmss(secs: Double): String
   
   @DoNotStrip

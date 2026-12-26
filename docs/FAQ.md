@@ -52,9 +52,29 @@ await track.startPlayer(trackUri);
 await voice.startRecorder();
 ```
 
-The recording is a separate file with what the microphone picks up. The module does not mix the two files into one; do that with an audio tool or on a server. Without headphones, the microphone also records the track from the speaker.
+The recording is a separate file with what the microphone picks up. To get one file with both, [mix them](#mixing-a-voice-and-a-track-into-one-file-381). Without headphones, the microphone also records the track from the speaker.
 
 On iOS, version 0.2.28 and earlier record silence once a track starts during a recording. There, start the track before the recording.
+
+## Mixing a voice and a track into one file (#381)
+
+`mixAudio()` puts several audio files into a new one. Each track has a start time and a volume:
+
+```ts
+const uri = await sound.mixAudio([
+  { uri: trackUri, startMs: 0, volume: 0.6 },
+  { uri: voiceUri, startMs: 250, volume: 1 },
+]);
+await sound.startPlayer(uri);
+```
+
+- `startMs` is where the track starts in the mix, from 0 up. The mix ends with its last track.
+- `volume` is from 0 to 1. Loud tracks can add up to more than the file can hold, which distorts; lower the volumes then.
+- iOS and Android write an M4A file, to `outputUri` if you pass one. Its folder must exist, and a file already there is replaced once the mix is complete. Web returns a `blob:` URL of a WAV file and ignores `outputUri`. The browser keeps that file in memory until you call `URL.revokeObjectURL(uri)`, so do that once you no longer play or save the mix.
+- The tracks must be files on the device; download a remote one first. Web can fetch any URL the page may read.
+- A long mix takes a while. A minute of two tracks took about 6 seconds on an Android emulator. Your app keeps running meanwhile.
+
+The module does not know how far apart your track and your recording started. To line them up, start the recording first and note the time that passes until the track plays, then use it as the track's `startMs`. Players and recorders also need a moment to start, which differs between devices, so let users adjust the offset if it must be exact.
 
 ## Reading the microphone's samples (#279, #277)
 

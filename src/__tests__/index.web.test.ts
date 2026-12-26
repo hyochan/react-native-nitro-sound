@@ -423,6 +423,109 @@ describe('web entry point', () => {
     });
   });
 
+  describe('mixAudio', () => {
+    const sources: any[] = [];
+    const contexts: any[] = [];
+
+    beforeEach(() => {
+      sources.length = 0;
+      contexts.length = 0;
+      (global as any).fetch = jest.fn(async (uri: string) => ({
+        ok: uri !== 'missing.mp3',
+        status: 404,
+        arrayBuffer: async () => new ArrayBuffer(8),
+      }));
+      (global as any).OfflineAudioContext = class {
+        constructor(
+          public channels: number,
+          public length: number,
+          public sampleRate: number
+        ) {
+          contexts.push(this);
+        }
+        decodeAudioData = async () => ({ duration: 2 });
+        createGain = () => ({ gain: { value: 1 }, connect: jest.fn() });
+        createBufferSource = () => {
+          const source: any = { start: jest.fn() };
+          source.connect = jest.fn((gain) => {
+            source.gain = gain;
+            return gain;
+          });
+          sources.push(source);
+          return source;
+        };
+        startRendering = async () => ({
+          length: 2,
+          sampleRate: 48000,
+          getChannelData: (channel: number) =>
+            Float32Array.from(channel === 0 ? [0.5, 2] : [-0.5, -2]),
+        });
+      };
+    });
+
+    afterEach(() => {
+      delete (global as any).fetch;
+      delete (global as any).OfflineAudioContext;
+    });
+
+    it('places every track and returns a WAV file', async () => {
+      const createObjectURL = jest.spyOn(URL, 'createObjectURL');
+      const url = await createSound().mixAudio([
+        { uri: 'track.mp3', startMs: 0, volume: 0.6 },
+        { uri: 'voice.webm', startMs: 1500, volume: 1 },
+      ]);
+      expect(url).toMatch(/^blob:/);
+      expect(sources.map((s) => s.start.mock.calls[0][0])).toEqual([0, 1.5]);
+      expect(sources.map((s) => s.gain.gain.value)).toEqual([0.6, 1]);
+      // Up to the end of the last track: 1.5 s + 2 s
+      expect(contexts.at(-1)).toMatchObject({ channels: 2, length: 168000 });
+
+      const blob = createObjectURL.mock.lastCall![0] as Blob;
+      expect(blob.type).toBe('audio/wav');
+      const wav = Buffer.from(await blob.arrayBuffer());
+      expect(wav).toHaveLength(44 + 2 * 4);
+      expect(wav.toString('latin1', 0, 4)).toBe('RIFF');
+      expect(wav.readUInt32LE(4)).toBe(wav.length - 8);
+      expect(wav.toString('latin1', 8, 16)).toBe('WAVEfmt ');
+      expect(wav.readUInt16LE(20)).toBe(1); // PCM
+      expect(wav.readUInt16LE(22)).toBe(2); // Channels
+      expect(wav.readUInt32LE(24)).toBe(48000);
+      expect(wav.readUInt32LE(28)).toBe(48000 * 4);
+      expect(wav.readUInt16LE(32)).toBe(4);
+      expect(wav.readUInt16LE(34)).toBe(16);
+      expect(wav.toString('latin1', 36, 40)).toBe('data');
+      expect(wav.readUInt32LE(40)).toBe(8);
+      // Left and right of both frames; the second frame is too loud
+      const samples = [0, 1, 2, 3].map((i) => wav.readInt16LE(44 + i * 2));
+      expect(samples[0]! / 32768).toBeCloseTo(0.5, 3);
+      expect(samples[1]! / 32768).toBeCloseTo(-0.5, 3);
+      expect(samples[2]! / 32768).toBeCloseTo(1, 3);
+      expect(samples[3]! / 32768).toBeCloseTo(-1, 3);
+      createObjectURL.mockRestore();
+    });
+
+    it.each([
+      ['no tracks', [], 'No tracks to mix'],
+      [
+        'a negative start',
+        [{ uri: 'a.mp3', startMs: -1, volume: 1 }],
+        'Invalid startMs: -1',
+      ],
+      [
+        'a volume above 1',
+        [{ uri: 'a.mp3', startMs: 0, volume: 2 }],
+        'Invalid volume: 2',
+      ],
+      [
+        'a missing file',
+        [{ uri: 'missing.mp3', startMs: 0, volume: 1 }],
+        'HTTP status 404',
+      ],
+    ])('rejects %s', async (_, tracks, message) => {
+      await expect(createSound().mixAudio(tracks)).rejects.toThrow(message);
+    });
+  });
+
   describe('record data', () => {
     const nodes: any[] = [];
     let addModule: jest.Mock;

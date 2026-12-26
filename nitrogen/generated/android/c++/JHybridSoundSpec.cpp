@@ -33,6 +33,8 @@ namespace margelo::nitro::sound { struct RecordDataType; }
 namespace margelo::nitro::sound { struct PlayBackType; }
 // Forward declaration of `PlaybackEndType` to properly resolve imports.
 namespace margelo::nitro::sound { struct PlaybackEndType; }
+// Forward declaration of `AudioMixTrack` to properly resolve imports.
+namespace margelo::nitro::sound { struct AudioMixTrack; }
 
 #include <string>
 #include <NitroModules/Promise.hpp>
@@ -73,6 +75,9 @@ namespace margelo::nitro::sound { struct PlaybackEndType; }
 #include "PlaybackEndType.hpp"
 #include "JFunc_void_PlaybackEndType.hpp"
 #include "JPlaybackEndType.hpp"
+#include "AudioMixTrack.hpp"
+#include <vector>
+#include "JAudioMixTrack.hpp"
 
 namespace margelo::nitro::sound {
 
@@ -340,6 +345,31 @@ namespace margelo::nitro::sound {
   void JHybridSoundSpec::removePlaybackEndListener() {
     static const auto method = _javaPart->javaClassStatic()->getMethod<void()>("removePlaybackEndListener");
     method(_javaPart);
+  }
+  std::shared_ptr<Promise<std::string>> JHybridSoundSpec::mixAudio(const std::vector<AudioMixTrack>& tracks, const std::optional<std::string>& outputUri) {
+    static const auto method = _javaPart->javaClassStatic()->getMethod<jni::local_ref<JPromise::javaobject>(jni::alias_ref<jni::JArrayClass<JAudioMixTrack>> /* tracks */, jni::alias_ref<jni::JString> /* outputUri */)>("mixAudio");
+    auto __result = method(_javaPart, [&](auto&& __input) {
+      size_t __size = __input.size();
+      jni::local_ref<jni::JArrayClass<JAudioMixTrack>> __array = jni::JArrayClass<JAudioMixTrack>::newArray(__size);
+      for (size_t __i = 0; __i < __size; __i++) {
+        const auto& __element = __input[__i];
+        auto __elementJni = JAudioMixTrack::fromCpp(__element);
+        __array->setElement(__i, *__elementJni);
+      }
+      return __array;
+    }(tracks), outputUri.has_value() ? jni::make_jstring(outputUri.value()) : nullptr);
+    return [&]() {
+      auto __promise = Promise<std::string>::create();
+      __result->cthis()->addOnResolvedListener([=](const jni::alias_ref<jni::JObject>& __boxedResult) {
+        auto __result = jni::static_ref_cast<jni::JString>(__boxedResult);
+        __promise->resolve(__result->toStdString());
+      });
+      __result->cthis()->addOnRejectedListener([=](const jni::alias_ref<jni::JThrowable>& __throwable) {
+        jni::JniException __jniError(__throwable);
+        __promise->reject(std::make_exception_ptr(__jniError));
+      });
+      return __promise;
+    }();
   }
   std::string JHybridSoundSpec::mmss(double secs) {
     static const auto method = _javaPart->javaClassStatic()->getMethod<jni::local_ref<jni::JString>(double /* secs */)>("mmss");

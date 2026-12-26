@@ -18,6 +18,8 @@ namespace margelo::nitro::sound { enum class AVLinearPCMBitDepthKeyIOSType; }
 namespace margelo::nitro::sound { enum class AVModeIOSOption; }
 // Forward declaration of `AudioEncoderAndroidType` to properly resolve imports.
 namespace margelo::nitro::sound { enum class AudioEncoderAndroidType; }
+// Forward declaration of `AudioMixTrack` to properly resolve imports.
+namespace margelo::nitro::sound { struct AudioMixTrack; }
 // Forward declaration of `AudioQualityType` to properly resolve imports.
 namespace margelo::nitro::sound { enum class AudioQualityType; }
 // Forward declaration of `AudioSet` to properly resolve imports.
@@ -43,6 +45,7 @@ namespace margelo::nitro::sound { struct RecordDataType; }
 #include "AVLinearPCMBitDepthKeyIOSType.hpp"
 #include "AVModeIOSOption.hpp"
 #include "AudioEncoderAndroidType.hpp"
+#include "AudioMixTrack.hpp"
 #include "AudioQualityType.hpp"
 #include "AudioSet.hpp"
 #include "AudioSourceAndroidType.hpp"
@@ -61,6 +64,7 @@ namespace margelo::nitro::sound { struct RecordDataType; }
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 // C++ helpers for Swift
 #include "NitroSound-Swift-Cxx-Bridge.hpp"

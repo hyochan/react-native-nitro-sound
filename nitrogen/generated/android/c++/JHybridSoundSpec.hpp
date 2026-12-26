@@ -75,6 +75,7 @@ namespace margelo::nitro::sound {
     void removePlayBackListener() override;
     void addPlaybackEndListener(const std::function<void(const PlaybackEndType& /* playbackEndMeta */)>& callback) override;
     void removePlaybackEndListener() override;
+    std::shared_ptr<Promise<std::string>> mixAudio(const std::vector<AudioMixTrack>& tracks, const std::optional<std::string>& outputUri) override;
     std::string mmss(double secs) override;
     std::string mmssss(double milisecs) override;
 
