@@ -9,6 +9,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import java.io.File
+import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -25,18 +26,25 @@ internal class AudioMixer(private val context: Context) {
         // Written next to the output and moved there at the end, so a failure
         // keeps an existing file, and a track can be replaced by its own mix.
         val temporary = File.createTempFile(".mix-", ".m4a", output.absoluteFile.parentFile)
+        try {
+            write(tracks, temporary)
+            if (!temporary.renameTo(output)) throw Exception("Could not write ${output.path}")
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun write(tracks: List<Track>, file: File) {
         val readers = mutableListOf<TrackReader>()
         try {
             tracks.forEach { readers += TrackReader(context, it) }
             val sampleRate = readers.maxOf { it.sampleRate }.coerceIn(8000, MAX_SAMPLE_RATE)
-            StereoEncoder(temporary, sampleRate).use { encoder ->
+            StereoEncoder(file, sampleRate).use { encoder ->
                 writeMix(readers, sampleRate, encoder)
                 encoder.finish()
             }
-            if (!temporary.renameTo(output)) throw Exception("Could not write ${output.path}")
         } finally {
             readers.forEach { it.close() }
-            temporary.delete()
         }
     }
 
@@ -97,7 +105,8 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
             if (track.uri.startsWith("content://") || track.uri.startsWith("file://")) {
                 extractor.setDataSource(context, Uri.parse(track.uri), null)
             } else {
-                extractor.setDataSource(track.uri)
+                // Given a path, the extractor would also load a URL.
+                FileInputStream(track.uri).use { extractor.setDataSource(it.fd) }
             }
             val index = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true

@@ -70,7 +70,7 @@ await sound.startPlayer(uri);
 
 - `startMs` is where the track starts in the mix, from 0 up. The mix ends with its last track.
 - `volume` is from 0 to 1. Loud tracks can add up to more than the file can hold, which distorts; lower the volumes then.
-- iOS and Android write an M4A file, to `outputUri` if you pass one. Its folder must exist, and a file already there is replaced once the mix is complete. Web returns a `blob:` URL of a WAV file and ignores `outputUri`.
+- iOS and Android write an M4A file, to `outputUri` if you pass one. Its folder must exist, and a file already there is replaced once the mix is complete. Web returns a `blob:` URL of a WAV file and ignores `outputUri`. The browser keeps that file in memory until you call `URL.revokeObjectURL(uri)`, so do that once you no longer play or save the mix.
 - The tracks must be files on the device; download a remote one first. Web can fetch any URL the page may read.
 - A long mix takes a while. A minute of two tracks took about 6 seconds on an Android emulator. Your app keeps running meanwhile.
 
