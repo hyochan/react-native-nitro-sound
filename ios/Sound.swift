@@ -103,6 +103,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         // The recorder this start has begun recording with, before it is
         // installed. Set only inside runIfLive, so cancel() stops it.
         private var startedRecorder: AVAudioRecorder?
+        // A listener added while this start waits is for the next recording.
+        // Used only on sessionQueue.
+        var hadDataListener = false
 
         init(promise: Promise<String>) {
             self.promise = promise
@@ -215,6 +218,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             // Marks this start as a session owner before activation, in the
             // same step, so no release can run in between.
             self.recorderClaim = claim
+            claim.hadDataListener = self.recordDataListener != nil
             // A stop from here on returns this attempt's file, or nothing if
             // it is cancelled, never an earlier recording's.
             self.lastRecordingURI = nil
@@ -596,7 +600,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             self.audioRecorder = recorder
             self.startRecordTimer(for: recorder)
             claim.resolve(fileURL.absoluteString)
-            self.sendsRecordData = self.recordDataListener != nil
+            self.sendsRecordData = claim.hadDataListener && self.recordDataListener != nil
             self.startRecordDataCapture()
         }
     }

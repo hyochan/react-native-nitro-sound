@@ -27,6 +27,8 @@ type RecordingSession = {
   chunks: Blob[];
   meter: Meter | null;
   dataCapture: RecordDataCapture | null;
+  // Whether it started with a record data listener that is still there
+  sendsData: boolean;
   // Time recorded before the latest resume, and when that resume (or the
   // start) happened. Paused time counts in neither.
   recordedMs: number;
@@ -112,6 +114,8 @@ class SoundWebImpl implements SoundType {
     meteringEnabled?: boolean
   ): Promise<string> {
     const request = ++this.recordingRequest;
+    // A listener added while this start waits is for the next recording
+    const hadDataListener = this.recordDataListener !== null;
     let stream: MediaStream | null = null;
 
     try {
@@ -153,14 +157,14 @@ class SoundWebImpl implements SoundType {
 
       // The new recording replaces any recording still in progress
       this.discardRecording();
+      const sendsData = hadDataListener && this.recordDataListener !== null;
       this.recording = {
         recorder,
         stream,
         chunks,
         meter: meteringEnabled ? this.createMeter(stream) : null,
-        dataCapture: this.recordDataListener
-          ? this.createDataCapture(stream)
-          : null,
+        dataCapture: sendsData ? this.createDataCapture(stream) : null,
+        sendsData,
         recordedMs: 0,
         runningSince: performance.now(),
       };
@@ -183,6 +187,9 @@ class SoundWebImpl implements SoundType {
   async pauseRecorder(): Promise<string> {
     if (this.recording?.recorder.state === 'recording') {
       this.recording.recorder.pause();
+      // The microphone stays on while the recording is paused
+      this.recording.dataCapture?.stop();
+      this.recording.dataCapture = null;
       this.recording.recordedMs = getRecordedMs(this.recording);
       this.recording.runningSince = null;
       this.stopRecordingProgress();
@@ -194,6 +201,11 @@ class SoundWebImpl implements SoundType {
   async resumeRecorder(): Promise<string> {
     if (this.recording?.recorder.state === 'paused') {
       this.recording.recorder.resume();
+      if (this.recording.sendsData) {
+        this.recording.dataCapture = this.createDataCapture(
+          this.recording.stream
+        );
+      }
       this.recording.runningSince = performance.now();
       this.startRecordingProgress();
       return 'resumed';
@@ -444,6 +456,7 @@ class SoundWebImpl implements SoundType {
     if (this.recording) {
       this.recording.dataCapture?.stop();
       this.recording.dataCapture = null;
+      this.recording.sendsData = false;
     }
   }
 
@@ -693,8 +706,8 @@ class SoundWebImpl implements SoundType {
     try {
       const context = this.getAudioContext();
       return startRecordDataCapture(context, stream, (samples) => {
-        // The microphone stays on while a recording is paused
         if (this.recording?.stream !== stream) return;
+        // The browser can end a recording by itself
         if (this.recording.recorder.state !== 'recording') return;
         this.recordDataListener?.({ samples, sampleRate: context.sampleRate });
       });

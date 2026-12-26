@@ -30,6 +30,7 @@ const loaded = new WeakMap<BaseAudioContext, Promise<void>>();
 const loadWorklet = (context: AudioContext): Promise<void> => {
   let promise = loaded.get(context);
   if (!promise) {
+    if (!context.audioWorklet) throw new Error('AudioWorklet is missing');
     const url = URL.createObjectURL(
       new Blob([WORKLET], { type: 'text/javascript' })
     );

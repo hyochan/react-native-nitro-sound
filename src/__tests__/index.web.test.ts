@@ -563,14 +563,32 @@ describe('web entry point', () => {
       nodes[0].send(1);
       expect(onData).toHaveBeenCalledTimes(1);
       await sound.resumeRecorder();
+      await flush();
+      // Read before or during the pause
       nodes[0].send(1);
+      expect(onData).toHaveBeenCalledTimes(1);
+      nodes[1].send(1);
       expect(onData).toHaveBeenCalledTimes(2);
 
       await sound.stopRecorder();
-      nodes[0].send(1);
+      nodes[1].send(1);
       expect(onData).toHaveBeenCalledTimes(2);
-      expect(nodes[0].disconnect).toHaveBeenCalled();
-      expect(nodes[0].port.postMessage).toHaveBeenCalledWith('stop');
+      for (const node of nodes) {
+        expect(node.disconnect).toHaveBeenCalled();
+        expect(node.port.postMessage).toHaveBeenCalledWith('stop');
+      }
+      sound.dispose();
+    });
+
+    it('sends nothing to a listener added after the start', async () => {
+      const sound = createSound();
+      const starting = sound.startRecorder();
+      sound.addRecordDataListener(jest.fn());
+      await starting;
+      await sound.pauseRecorder();
+      await sound.resumeRecorder();
+      await flush();
+      expect(nodes).toHaveLength(0);
       sound.dispose();
     });
 
