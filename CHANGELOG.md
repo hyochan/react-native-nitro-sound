@@ -1,5 +1,19 @@
 # Changelogs
 
+## [0.2.29] — 2026-12-26
+
+
+### 🐛 Bug Fixes
+
+- keep recording when playback starts ([#910](https://github.com/hyochan/react-native-nitro-sound/pull/910))
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.28...0.2.29
+
+---
+
+
 ## [0.2.28] — 2026-12-24
 
 
