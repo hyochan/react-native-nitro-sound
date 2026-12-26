@@ -1172,6 +1172,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             let run = self.playbackRun
             guard self.pauseIfPlaying(player) else { return }
             self.endPositionReached = true
+            // A run that reached the end of the track and then moved back has
+            // already reported an end, but not this one.
+            self.endEmittedRun = nil
             self.emitPlaybackEndEvents(
                 run: run,
                 durationMs: player.duration * 1000,

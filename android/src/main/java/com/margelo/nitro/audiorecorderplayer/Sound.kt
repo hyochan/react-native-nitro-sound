@@ -555,6 +555,7 @@ class HybridSound : HybridSoundSpec() {
                                     }
                                     playerStartCancellation = null
                                     playerGeneration++
+                                    clearEndPosition()
                                     true
                                 } else {
                                     false
