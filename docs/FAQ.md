@@ -89,7 +89,7 @@ function getPitch(samples: Float32Array, sampleRate: number): number | null {
   const step = Math.max(1, Math.floor(sampleRate / 12000));
   const rate = sampleRate / step;
   const x: number[] = [];
-  for (let i = 0; i + step <= Math.min(samples.length, 2048); i += step) {
+  for (let i = 0; i + step <= Math.min(samples.length, sampleRate * 0.04); i += step) {
     let sum = 0;
     for (let j = 0; j < step; j++) sum += samples[i + j]!;
     x.push(sum / step);
@@ -113,22 +113,29 @@ function getPitch(samples: Float32Array, sampleRate: number): number | null {
     return energy > size * 1e-5 ? (2 * product) / energy : 0;
   };
 
+  const peaks: { lag: number; height: number }[] = [];
   let before = match(minLag - 1);
   let current = match(minLag);
   for (let lag = minLag; lag <= maxLag; lag++) {
     const after = match(lag + 1);
-    if (current > 0.9 && current >= before && current > after) {
+    if (current > 0.8 && current >= before && current > after) {
+      // The peak lies between two samples.
       const shift = (before - after) / (2 * (before - 2 * current + after));
-      return rate / (lag + shift);
+      const height = current - ((before - after) * shift) / 4;
+      peaks.push({ lag: lag + shift, height });
     }
     before = current;
     current = after;
   }
-  return null;
+
+  // A strong overtone repeats sooner, but not as well as the whole sound.
+  const best = Math.max(0.9, ...peaks.map((peak) => peak.height * 0.95));
+  const first = peaks.find((peak) => peak.height >= best);
+  return first ? rate / first.lag : null;
 }
 ```
 
-Call it with the values from the listener: `getPitch(values, sampleRate)`.
+Call it with the values from the listener: `getPitch(values, sampleRate)`. If one event has less than 35 ms, join it to the next one first.
 
 ## Android: recording while another app uses the microphone (#614)
 

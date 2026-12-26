@@ -163,6 +163,9 @@ class HybridSound : HybridSoundSpec() {
             AVSampleRateKeyIOS = null
         )
 
+        // A listener added while this start waits is for the next recording.
+        val hadDataListener = recordDataListener != null
+
         // Runs after every earlier recorder call on this instance has settled,
         // and before any later one starts.
         recorderExecutor.execute {
@@ -337,7 +340,7 @@ class HybridSound : HybridSoundSpec() {
                     startRecordTimer()
                     promise.resolve(fileUri)
                 }
-                sendsRecordData = recordDataListener != null
+                sendsRecordData = hadDataListener && recordDataListener != null
                 startRecordDataCapture()
             } catch (e: Exception) {
                 // A recorder whose setup or start() threw was never adopted;
