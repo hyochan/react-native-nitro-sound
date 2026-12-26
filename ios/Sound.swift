@@ -1034,8 +1034,6 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 return
             }
             self.settleObservedFinish()
-            // A finished track can be replayed after a recorder has ended.
-            HybridSound.restorePlaybackCategoryOnQueue()
             player.enableRate = true
             player.rate = Float(self.playbackRate)
             // A paused player keeps its pause flag and session ownership when
@@ -1044,6 +1042,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 promise.reject(withError: RuntimeError.error(withMessage: "Failed to resume playback"))
                 return
             }
+            // A finished track can be replayed after a recorder has ended.
+            // After play(), so a failed resume leaves the session as it was.
+            HybridSound.restorePlaybackCategoryOnQueue()
             self.playerOwnsSession = true
             self.isPaused = false
             // A new run, so the resumed playback reports its own end, and a
@@ -1717,12 +1718,13 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     private static var recorderSessionSetup: SessionSetup?
     private static let recorderSessionSetupLock = NSLock()
 
+    // Reads the session under the lock, so when recorder starts overlap, the
+    // last save has the latest setup.
     private static func saveRecorderSessionSetup() {
-        let session = AVAudioSession.sharedInstance()
-        let setup = (session.mode, session.categoryOptions)
         recorderSessionSetupLock.lock()
         defer { recorderSessionSetupLock.unlock() }
-        recorderSessionSetup = setup
+        let session = AVAudioSession.sharedInstance()
+        recorderSessionSetup = (session.mode, session.categoryOptions)
     }
 
     private static func takeRecorderSessionSetup() -> SessionSetup? {
