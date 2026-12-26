@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-ios:
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       XCODE_VERSION: 26.3
     steps:

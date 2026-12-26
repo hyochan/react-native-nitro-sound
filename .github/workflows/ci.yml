@@ -14,6 +14,12 @@ on:
 permissions:
   contents: read
 
+# A new commit in a pull request cancels the run of the one before it, which
+# would only wait for the scarce macOS runners. Other runs are never canceled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
