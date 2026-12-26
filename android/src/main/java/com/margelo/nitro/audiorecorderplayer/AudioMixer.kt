@@ -205,14 +205,14 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
         }
         // The channels are in the order of their bits.
         val speakers = (0 until Int.SIZE_BITS).map { 1 shl it }.filter { layout and it != 0 }
-        leftGains = FloatArray(channels) { gain(speakers[it], AudioFormat.CHANNEL_OUT_FRONT_LEFT, LEFT) }
-        rightGains = FloatArray(channels) { gain(speakers[it], AudioFormat.CHANNEL_OUT_FRONT_RIGHT, RIGHT) }
+        leftGains = FloatArray(channels) { gain(speakers[it], AudioFormat.CHANNEL_OUT_FRONT_LEFT, NOT_LEFT) }
+        rightGains = FloatArray(channels) { gain(speakers[it], AudioFormat.CHANNEL_OUT_FRONT_RIGHT, NOT_RIGHT) }
     }
 
-    private fun gain(speaker: Int, front: Int, others: Int): Float = when {
+    private fun gain(speaker: Int, front: Int, leftOut: Int): Float = when {
         speaker == front -> 1f
-        speaker and others != 0 -> SHARED_GAIN
-        else -> 0f
+        speaker and leftOut != 0 -> 0f
+        else -> SHARED_GAIN
     }
 
     // Mono plays on both sides, and more than two channels are mixed to two.
@@ -263,11 +263,15 @@ private class TrackReader(context: Context, private val track: AudioMixer.Track)
         const val TIMEOUT_US = 10_000L
         const val SHARED_GAIN = 0.7071f
 
-        // The channels behind and beside the listener, and the center, which
-        // both sides share. The bass channel is left out, as is usual.
-        const val CENTER = AudioFormat.CHANNEL_OUT_FRONT_CENTER or AudioFormat.CHANNEL_OUT_BACK_CENTER
-        const val LEFT = CENTER or AudioFormat.CHANNEL_OUT_BACK_LEFT or AudioFormat.CHANNEL_OUT_SIDE_LEFT
-        const val RIGHT = CENTER or AudioFormat.CHANNEL_OUT_BACK_RIGHT or AudioFormat.CHANNEL_OUT_SIDE_RIGHT
+        // What a side does not play: the channels of the other side, and the
+        // bass channel, as is usual. Both play the rest, such as the center.
+        const val BASS = AudioFormat.CHANNEL_OUT_LOW_FREQUENCY
+        const val NOT_LEFT = BASS or AudioFormat.CHANNEL_OUT_FRONT_RIGHT or
+            AudioFormat.CHANNEL_OUT_FRONT_RIGHT_OF_CENTER or
+            AudioFormat.CHANNEL_OUT_BACK_RIGHT or AudioFormat.CHANNEL_OUT_SIDE_RIGHT
+        const val NOT_RIGHT = BASS or AudioFormat.CHANNEL_OUT_FRONT_LEFT or
+            AudioFormat.CHANNEL_OUT_FRONT_LEFT_OF_CENTER or
+            AudioFormat.CHANNEL_OUT_BACK_LEFT or AudioFormat.CHANNEL_OUT_SIDE_LEFT
 
         // For files that do not name their channels.
         val LAYOUTS = mapOf(
