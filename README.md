@@ -240,6 +240,7 @@ The default recording path is app-private storage, so legacy external-storage pe
 
 | Method                    |                      Param                       |      Return       | Description                                           |
 | :------------------------ | :----------------------------------------------: | :---------------: | :---------------------------------------------------- |
+| mixAudio                 | `AudioMixTrack[]` tracks, `string` outputUri?    | `Promise<string>` | Mix audio files into a new one. See the [FAQ](docs/FAQ.md#mixing-a-voice-and-a-track-into-one-file-381) |
 | mmss                      |                 `number` seconds                 |     `string`      | Convert seconds to `minute:second` string             |
 | mmssss                    |              `number` milliseconds               |     `string`      | Convert milliseconds to a `minute:second:centisecond` string |
 | setSubscriptionDuration   |                 `number` seconds                 |      `void`       | Set the progress callback interval in seconds, e.g. `0.1` for 100 ms (default `0.06` on iOS and Android, `0.01` on Web). Set it before starting; a running recording or playback keeps its interval |

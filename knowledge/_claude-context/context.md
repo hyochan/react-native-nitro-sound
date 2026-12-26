@@ -72,6 +72,7 @@ Playback:
 Events and utilities:
 
 - `setSubscriptionDuration(sec)`
+- `mixAudio(tracks, outputUri?)`, which uses neither the player nor the recorder
 - record, record-data, playback, and playback-end listener add/remove pairs
 - `mmss(secs)` and `mmssss(milisecs)`
 
