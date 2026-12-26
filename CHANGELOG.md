@@ -1,5 +1,25 @@
 # Changelogs
 
+## [0.3.0] — 2026-12-26
+
+
+### ⚡️ Breaking Changes
+
+- report isRecording as false while paused ([#912](https://github.com/hyochan/react-native-nitro-sound/pull/912))
+
+### ✨ New Features
+
+- add mixAudio ([#914](https://github.com/hyochan/react-native-nitro-sound/pull/914))
+- add a record data listener ([#913](https://github.com/hyochan/react-native-nitro-sound/pull/913))
+- add setPlaybackEndPosition ([#911](https://github.com/hyochan/react-native-nitro-sound/pull/911))
+
+---
+
+**Full Changelog**: https://github.com/hyochan/react-native-nitro-sound/compare/0.2.29...0.3.0
+
+---
+
+
 ## [0.2.29] — 2026-12-26
 
 
