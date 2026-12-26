@@ -2,9 +2,12 @@ import type {
   Sound as SoundType,
   AudioSet,
   RecordBackType,
+  RecordDataType,
   PlayBackType,
   PlaybackEndType,
 } from './specs/Sound.nitro';
+import { startRecordDataCapture } from './utils/recordDataCapture.web';
+import type { RecordDataCapture } from './utils/recordDataCapture.web';
 import { setSoundFactory } from './utils/sound';
 
 export * from './specs/Sound.nitro';
@@ -21,6 +24,7 @@ type RecordingSession = {
   stream: MediaStream;
   chunks: Blob[];
   meter: Meter | null;
+  dataCapture: RecordDataCapture | null;
   // Time recorded before the latest resume, and when that resume (or the
   // start) happened. Paused time counts in neither.
   recordedMs: number;
@@ -37,8 +41,10 @@ const releaseStream = (stream: MediaStream): void => {
   stream.getTracks().forEach((track) => track.stop());
 };
 
-const releaseSession = ({ stream, meter }: RecordingSession): void => {
+const releaseSession = (session: RecordingSession): void => {
+  const { stream, meter, dataCapture } = session;
   meter?.source.disconnect();
+  dataCapture?.stop();
   releaseStream(stream);
 };
 
@@ -81,6 +87,7 @@ class SoundWebImpl implements SoundType {
   private fetchedAudioUrl: string | null = null;
   private recordBackListener: ((recordingMeta: RecordBackType) => void) | null =
     null;
+  private recordDataListener: ((data: RecordDataType) => void) | null = null;
   private playBackListener: ((playbackMeta: PlayBackType) => void) | null =
     null;
   private playbackEndListener:
@@ -149,6 +156,9 @@ class SoundWebImpl implements SoundType {
         stream,
         chunks,
         meter: meteringEnabled ? this.createMeter(stream) : null,
+        dataCapture: this.recordDataListener
+          ? this.createDataCapture(stream)
+          : null,
         recordedMs: 0,
         runningSince: performance.now(),
       };
@@ -423,6 +433,18 @@ class SoundWebImpl implements SoundType {
     this.recordBackListener = null;
   }
 
+  addRecordDataListener(callback: (data: RecordDataType) => void): void {
+    this.recordDataListener = callback;
+  }
+
+  removeRecordDataListener(): void {
+    this.recordDataListener = null;
+    if (this.recording) {
+      this.recording.dataCapture?.stop();
+      this.recording.dataCapture = null;
+    }
+  }
+
   addPlayBackListener(callback: (playbackMeta: PlayBackType) => void): void {
     this.playBackListener = callback;
   }
@@ -641,16 +663,36 @@ class SoundWebImpl implements SoundType {
     return Number.isFinite(audio.duration) ? audio.duration * 1000 : 0;
   }
 
+  private getAudioContext(): AudioContext {
+    this.audioContext ??= new AudioContext();
+    if (this.audioContext.state === 'suspended') {
+      this.audioContext.resume().catch(() => {});
+    }
+    return this.audioContext;
+  }
+
+  private createDataCapture(stream: MediaStream): RecordDataCapture | null {
+    try {
+      const context = this.getAudioContext();
+      return startRecordDataCapture(context, stream, (samples) => {
+        // The microphone stays on while a recording is paused
+        if (this.recording?.stream !== stream) return;
+        if (this.recording.recorder.state !== 'recording') return;
+        this.recordDataListener?.({ samples, sampleRate: context.sampleRate });
+      });
+    } catch (error) {
+      console.warn('Record data is not available:', error);
+      return null;
+    }
+  }
+
   // Recording works without a meter, so a browser that cannot provide one only
   // loses the metering values.
   private createMeter(stream: MediaStream): Meter | null {
     try {
-      this.audioContext ??= new AudioContext();
-      if (this.audioContext.state === 'suspended') {
-        this.audioContext.resume().catch(() => {});
-      }
-      const source = this.audioContext.createMediaStreamSource(stream);
-      const analyser = this.audioContext.createAnalyser();
+      const context = this.getAudioContext();
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
       source.connect(analyser);
       return { source, analyser, samples: new Float32Array(analyser.fftSize) };
     } catch (error) {
@@ -691,6 +733,7 @@ class SoundWebImpl implements SoundType {
     this.stopPlayer().catch(() => {});
     this.revokeFetchedAudio();
     this.removeRecordBackListener();
+    this.removeRecordDataListener();
     this.removePlayBackListener();
     this.removePlaybackEndListener();
     if (this.audioContext) {

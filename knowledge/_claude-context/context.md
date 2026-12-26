@@ -72,7 +72,7 @@ Playback:
 Events and utilities:
 
 - `setSubscriptionDuration(sec)`
-- record, playback, and playback-end listener add/remove pairs
+- record, record-data, playback, and playback-end listener add/remove pairs
 - `mmss(secs)` and `mmssss(milisecs)`
 
 Record and playback positions are milliseconds. Preserve listener cleanup,

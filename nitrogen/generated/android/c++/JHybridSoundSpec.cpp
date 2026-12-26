@@ -27,6 +27,8 @@ namespace margelo::nitro::sound { enum class AudioEncoderAndroidType; }
 namespace margelo::nitro::sound { enum class AudioQualityType; }
 // Forward declaration of `RecordBackType` to properly resolve imports.
 namespace margelo::nitro::sound { struct RecordBackType; }
+// Forward declaration of `RecordDataType` to properly resolve imports.
+namespace margelo::nitro::sound { struct RecordDataType; }
 // Forward declaration of `PlayBackType` to properly resolve imports.
 namespace margelo::nitro::sound { struct PlayBackType; }
 // Forward declaration of `PlaybackEndType` to properly resolve imports.
@@ -60,6 +62,11 @@ namespace margelo::nitro::sound { struct PlaybackEndType; }
 #include "JFunc_void_RecordBackType.hpp"
 #include <NitroModules/JNICallable.hpp>
 #include "JRecordBackType.hpp"
+#include "RecordDataType.hpp"
+#include "JFunc_void_RecordDataType.hpp"
+#include "JRecordDataType.hpp"
+#include <NitroModules/ArrayBuffer.hpp>
+#include <NitroModules/JArrayBuffer.hpp>
 #include "PlayBackType.hpp"
 #include "JFunc_void_PlayBackType.hpp"
 #include "JPlayBackType.hpp"
@@ -308,6 +315,14 @@ namespace margelo::nitro::sound {
   }
   void JHybridSoundSpec::removeRecordBackListener() {
     static const auto method = _javaPart->javaClassStatic()->getMethod<void()>("removeRecordBackListener");
+    method(_javaPart);
+  }
+  void JHybridSoundSpec::addRecordDataListener(const std::function<void(const RecordDataType& /* data */)>& callback) {
+    static const auto method = _javaPart->javaClassStatic()->getMethod<void(jni::alias_ref<JFunc_void_RecordDataType::javaobject> /* callback */)>("addRecordDataListener_cxx");
+    method(_javaPart, JFunc_void_RecordDataType_cxx::fromCpp(callback));
+  }
+  void JHybridSoundSpec::removeRecordDataListener() {
+    static const auto method = _javaPart->javaClassStatic()->getMethod<void()>("removeRecordDataListener");
     method(_javaPart);
   }
   void JHybridSoundSpec::addPlayBackListener(const std::function<void(const PlayBackType& /* playbackMeta */)>& callback) {

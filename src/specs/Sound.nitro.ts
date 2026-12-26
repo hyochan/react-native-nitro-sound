@@ -133,7 +133,15 @@ export interface PlaybackEndType {
   currentPosition: number;
 }
 
+export interface RecordDataType {
+  // 32-bit float samples from -1 to 1, one channel:
+  // new Float32Array(samples)
+  samples: ArrayBuffer;
+  sampleRate: number;
+}
+
 export type RecordBackListener = (recordingMeta: RecordBackType) => void;
+export type RecordDataListener = (data: RecordDataType) => void;
 export type PlayBackListener = (playbackMeta: PlayBackType) => void;
 export type PlaybackEndListener = (playbackEndMeta: PlaybackEndType) => void;
 
@@ -174,6 +182,10 @@ export interface Sound extends HybridObject<{
     callback: (recordingMeta: RecordBackType) => void
   ): void;
   removeRecordBackListener(): void;
+  // Sends the microphone's samples while recording. Add it before
+  // startRecorder(); a recording started without it sends none.
+  addRecordDataListener(callback: (data: RecordDataType) => void): void;
+  removeRecordDataListener(): void;
   addPlayBackListener(callback: (playbackMeta: PlayBackType) => void): void;
   removePlayBackListener(): void;
   addPlaybackEndListener(

@@ -66,11 +66,14 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // The recorder start that owns the session, from before activation until
     // stopRecorder(), a failed start, or disposal consumes it.
     private var recorderClaim: RecorderClaim?
+    // Runs with the recorder while there is a record data listener.
+    private var recordDataCapture: RecordDataCapture?
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingURI: String?
 
     private var recordBackListener: ((RecordBackType) -> Void)?
+    private var recordDataListener: ((RecordDataType) -> Void)?
     private var playBackListener: ((PlayBackType) -> Void)?
     private var playbackEndListener: ((PlaybackEndType) -> Void)?
 
@@ -590,6 +593,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             self.audioRecorder = recorder
             self.startRecordTimer(for: recorder)
             claim.resolve(fileURL.absoluteString)
+            self.startRecordDataCapture()
         }
     }
 
@@ -620,6 +624,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             if let recorder = self.audioRecorder, recorder.isRecording {
                 recorder.pause()
                 self.stopRecordTimer()
+                self.stopRecordDataCapture()
                 promise.resolve(withResult: "Recorder paused")
             } else {
                 promise.reject(withError: RuntimeError.error(withMessage: "Recorder is not recording"))
@@ -640,6 +645,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 }
                 self.startRecordTimer(for: recorder)
                 promise.resolve(withResult: "Recorder resumed")
+                self.startRecordDataCapture()
             } else {
                 let message = self.audioRecorder == nil ? "Recorder is not recording" : "Recorder is already recording"
                 promise.reject(withError: RuntimeError.error(withMessage: message))
@@ -683,6 +689,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
             let url = recorder.url.absoluteString
             self.lastRecordingURI = url
+            self.stopRecordDataCapture()
             recorder.stop()
             self.audioRecorder = nil
             self.stopRecordTimer()
@@ -698,6 +705,36 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
 
         return promise
+    }
+
+    // The recording itself does not need the samples, so it goes on when they
+    // are not available.
+    private func startRecordDataCapture() {
+        self.stopRecordDataCapture()
+        guard self.recordDataListener != nil else { return }
+        let capture = RecordDataCapture(queue: HybridSound.sessionQueue) { [weak self] capture, samples, sampleRate in
+            guard let self = self, self.recordDataCapture === capture,
+                  let listener = self.recordDataListener else { return }
+            let buffer = samples.withUnsafeBytes { bytes -> ArrayBuffer in
+                let buffer = ArrayBuffer.allocate(size: bytes.count)
+                if let source = bytes.baseAddress {
+                    memcpy(buffer.data, source, bytes.count)
+                }
+                return buffer
+            }
+            listener(RecordDataType(samples: buffer, sampleRate: sampleRate))
+        }
+        do {
+            try capture.start()
+            self.recordDataCapture = capture
+        } catch {
+            print("🎙️ Record data is not available: \(error)")
+        }
+    }
+
+    private func stopRecordDataCapture() {
+        self.recordDataCapture?.stop()
+        self.recordDataCapture = nil
     }
 
     // MARK: - Playback Methods
@@ -1211,6 +1248,17 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
     public func removeRecordBackListener() throws {
         HybridSound.sessionQueue.async { self.recordBackListener = nil }
+    }
+
+    public func addRecordDataListener(callback: @escaping (RecordDataType) -> Void) throws {
+        HybridSound.sessionQueue.async { self.recordDataListener = callback }
+    }
+
+    public func removeRecordDataListener() throws {
+        HybridSound.sessionQueue.async {
+            self.recordDataListener = nil
+            self.stopRecordDataCapture()
+        }
     }
 
     public func addPlayBackListener(callback: @escaping (PlayBackType) -> Void) throws {
@@ -1852,6 +1900,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             if self.discardPlayer() {
                 release = true
             }
+            self.stopRecordDataCapture()
             if let recorder = self.audioRecorder {
                 recorder.stop()
                 self.audioRecorder = nil
@@ -1870,6 +1919,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             // The app may keep the disposed object, which would otherwise keep
             // everything its listeners capture.
             self.recordBackListener = nil
+            self.recordDataListener = nil
             self.playBackListener = nil
             self.playbackEndListener = nil
         }
@@ -1880,6 +1930,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         // Nothing else holds the instance any more, so its state can be read
         // here. The cleanup runs on sessionQueue without it.
         let recorder = self.audioRecorder
+        let recordDataCapture = self.recordDataCapture
         let player = self.audioPlayer
         let claim = self.recorderClaim
         let pendingStart = self.pendingPlayerStart
@@ -1894,6 +1945,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
 
         HybridSound.sessionQueue.async {
+            recordDataCapture?.stop()
             recorder?.stop()
             player?.stop()
             var release = ownedSession

@@ -16,6 +16,8 @@ namespace margelo::nitro::sound { enum class AVEncodingOption; }
 namespace margelo::nitro::sound { enum class AVLinearPCMBitDepthKeyIOSType; }
 // Forward declaration of `AVModeIOSOption` to properly resolve imports.
 namespace margelo::nitro::sound { enum class AVModeIOSOption; }
+// Forward declaration of `ArrayBufferHolder` to properly resolve imports.
+namespace NitroModules { class ArrayBufferHolder; }
 // Forward declaration of `AudioEncoderAndroidType` to properly resolve imports.
 namespace margelo::nitro::sound { enum class AudioEncoderAndroidType; }
 // Forward declaration of `AudioQualityType` to properly resolve imports.
@@ -34,6 +36,8 @@ namespace margelo::nitro::sound { struct PlayBackType; }
 namespace margelo::nitro::sound { struct PlaybackEndType; }
 // Forward declaration of `RecordBackType` to properly resolve imports.
 namespace margelo::nitro::sound { struct RecordBackType; }
+// Forward declaration of `RecordDataType` to properly resolve imports.
+namespace margelo::nitro::sound { struct RecordDataType; }
 
 // Forward declarations of Swift defined types
 // Forward declaration of `HybridSoundSpec_cxx` to properly resolve imports.
@@ -53,6 +57,9 @@ namespace NitroSound { class HybridSoundSpec_cxx; }
 #include "PlayBackType.hpp"
 #include "PlaybackEndType.hpp"
 #include "RecordBackType.hpp"
+#include "RecordDataType.hpp"
+#include <NitroModules/ArrayBuffer.hpp>
+#include <NitroModules/ArrayBufferHolder.hpp>
 #include <NitroModules/Promise.hpp>
 #include <NitroModules/PromiseHolder.hpp>
 #include <NitroModules/Result.hpp>
@@ -365,6 +372,28 @@ namespace margelo::nitro::sound::bridge::swift {
   Func_void_RecordBackType create_Func_void_RecordBackType(void* NON_NULL swiftClosureWrapper) noexcept;
   inline Func_void_RecordBackType_Wrapper wrap_Func_void_RecordBackType(Func_void_RecordBackType value) noexcept {
     return Func_void_RecordBackType_Wrapper(std::move(value));
+  }
+  
+  // pragma MARK: std::function<void(const RecordDataType& /* data */)>
+  /**
+   * Specialized version of `std::function<void(const RecordDataType&)>`.
+   */
+  using Func_void_RecordDataType = std::function<void(const RecordDataType& /* data */)>;
+  /**
+   * Wrapper class for a `std::function<void(const RecordDataType& / * data * /)>`, this can be used from Swift.
+   */
+  class Func_void_RecordDataType_Wrapper final {
+  public:
+    explicit Func_void_RecordDataType_Wrapper(std::function<void(const RecordDataType& /* data */)>&& func): _function(std::make_unique<std::function<void(const RecordDataType& /* data */)>>(std::move(func))) {}
+    inline void call(RecordDataType data) const noexcept {
+      _function->operator()(data);
+    }
+  private:
+    std::unique_ptr<std::function<void(const RecordDataType& /* data */)>> _function;
+  } SWIFT_NONCOPYABLE;
+  Func_void_RecordDataType create_Func_void_RecordDataType(void* NON_NULL swiftClosureWrapper) noexcept;
+  inline Func_void_RecordDataType_Wrapper wrap_Func_void_RecordDataType(Func_void_RecordDataType value) noexcept {
+    return Func_void_RecordDataType_Wrapper(std::move(value));
   }
   
   // pragma MARK: std::function<void(const PlayBackType& /* playbackMeta */)>

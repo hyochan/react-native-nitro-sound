@@ -56,6 +56,80 @@ The recording is a separate file with what the microphone picks up. The module d
 
 On iOS, version 0.2.28 and earlier record silence once a track starts during a recording. There, start the track before the recording.
 
+## Reading the microphone's samples (#279, #277)
+
+`addRecordDataListener()` sends the sound itself while a recording runs, for example to draw a waveform:
+
+```ts
+import { createSound } from 'react-native-nitro-sound';
+
+const sound = createSound();
+
+// Before startRecorder(): a recording started without it sends no samples.
+sound.addRecordDataListener(({ samples, sampleRate }) => {
+  const values = new Float32Array(samples); // one channel, from -1 to 1
+  drawWaveform(values, sampleRate);
+});
+
+await sound.startRecorder();
+```
+
+- Events arrive many times per second, and their size and sample rate depend on the platform and device. A paused recording sends none. Keep the callback short, and do not set React state from every event.
+- If the samples are not available, the recording goes on without them. Android needs version 10 or later. On Web, the browser must support `AudioWorklet`, and a content security policy must allow `blob:` scripts.
+- The samples come from a second reader next to the recording, so they do not match the file sample by sample.
+- There is no such event for playback.
+
+To get the frequency of a voice, look for the shortest time after which the sound repeats:
+
+```ts
+// Frequency in Hz of a voice or a note from 70 to 500 Hz, or null when there
+// is none. It needs about 35 ms of samples.
+function getPitch(samples: Float32Array, sampleRate: number): number | null {
+  // Fewer samples are enough for this range and much faster.
+  const step = Math.max(1, Math.floor(sampleRate / 12000));
+  const rate = sampleRate / step;
+  const x: number[] = [];
+  for (let i = 0; i + step <= Math.min(samples.length, 2048); i += step) {
+    let sum = 0;
+    for (let j = 0; j < step; j++) sum += samples[i + j]!;
+    x.push(sum / step);
+  }
+
+  const minLag = Math.floor(rate / 500);
+  const maxLag = Math.ceil(rate / 70);
+  const size = x.length - maxLag - 1;
+  if (size < maxLag) return null;
+
+  // How well the sound repeats after `lag` samples, from -1 to 1.
+  const match = (lag: number) => {
+    let product = 0;
+    let energy = 0;
+    for (let i = 0; i < size; i++) {
+      const a = x[i]!;
+      const b = x[i + lag]!;
+      product += a * b;
+      energy += a * a + b * b;
+    }
+    return energy > size * 1e-5 ? (2 * product) / energy : 0;
+  };
+
+  let before = match(minLag - 1);
+  let current = match(minLag);
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    const after = match(lag + 1);
+    if (current > 0.9 && current >= before && current > after) {
+      const shift = (before - after) / (2 * (before - 2 * current + after));
+      return rate / (lag + shift);
+    }
+    before = current;
+    current = after;
+  }
+  return null;
+}
+```
+
+Call it with the values from the listener: `getPitch(values, sampleRate)`.
+
 ## Android: recording while another app uses the microphone (#614)
 
 Since Android 10, starting a recording does not fail when another app holds the microphone, for example during a phone call. The system lets the recording start but silences it, so the file contains only silence. On Android 10 and later, `startRecorder()` checks for this right after the recording starts. If the system reports the recording as silenced, `startRecorder()` deletes the empty file and rejects with `Microphone is in use by another app; the recording would be silent`, much as iOS fails when it cannot activate the audio session. Android can also refuse the start itself, and `startRecorder()` then rejects with the system's error (for example, `start failed`).
