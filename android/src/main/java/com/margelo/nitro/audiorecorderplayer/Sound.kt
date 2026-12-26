@@ -45,6 +45,10 @@ class HybridSound : HybridSoundSpec() {
     private var recordDataSource = MediaRecorder.AudioSource.MIC
     private var recordDataSampleRate = DEFAULT_SAMPLE_RATE
 
+    // Whether the current recording started with a record data listener. A
+    // resume does not begin to send samples for a recording that sent none.
+    private var sendsRecordData = false
+
     // Returned by repeated stopRecorder() calls so every call yields the same
     // file URI instead of a sentinel string a caller could mistake for a path.
     private var lastRecordingUri: String? = null
@@ -333,6 +337,7 @@ class HybridSound : HybridSoundSpec() {
                     startRecordTimer()
                     promise.resolve(fileUri)
                 }
+                sendsRecordData = recordDataListener != null
                 startRecordDataCapture()
             } catch (e: Exception) {
                 // A recorder whose setup or start() threw was never adopted;
@@ -351,7 +356,7 @@ class HybridSound : HybridSoundSpec() {
     // reader could take the microphone away from the recording.
     private fun startRecordDataCapture() {
         stopRecordDataCapture()
-        if (recordDataListener == null) return
+        if (!sendsRecordData) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             Logger.w("Record data needs Android 10 or later")
             return
@@ -1020,7 +1025,10 @@ class HybridSound : HybridSoundSpec() {
 
     override fun removeRecordDataListener() {
         recordDataListener = null
-        recorderExecutor.execute { stopRecordDataCapture() }
+        recorderExecutor.execute {
+            sendsRecordData = false
+            stopRecordDataCapture()
+        }
     }
 
     override fun addPlayBackListener(callback: (playbackMeta: PlayBackType) -> Unit) {
