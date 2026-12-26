@@ -74,6 +74,31 @@ export function useSoundWithStates(
   const { settle, invalidate } = useDisposeGuard();
 
   // Wrap base controls to keep local state consistent even if native doesn't emit an event.
+  const startRecorder: UseSound['startRecorder'] = useMemo(
+    () =>
+      async (...args) => {
+        return settle(base.startRecorder(...args), () =>
+          setState((s) => ({ ...s, isRecording: true }))
+        );
+      },
+    [base, settle]
+  );
+  const pauseRecorder: UseSound['pauseRecorder'] = useMemo(
+    () => async () => {
+      return settle(base.pauseRecorder(), () =>
+        setState((s) => ({ ...s, isRecording: false }))
+      );
+    },
+    [base, settle]
+  );
+  const resumeRecorder: UseSound['resumeRecorder'] = useMemo(
+    () => async () => {
+      return settle(base.resumeRecorder(), () =>
+        setState((s) => ({ ...s, isRecording: true }))
+      );
+    },
+    [base, settle]
+  );
   const stopRecorder: UseSound['stopRecorder'] = useMemo(
     () => async () => {
       // No recorder is left after a failed stop either.
@@ -146,6 +171,9 @@ export function useSoundWithStates(
   return useMemo(
     () => ({
       ...base,
+      startRecorder,
+      pauseRecorder,
+      resumeRecorder,
       stopRecorder,
       startPlayer,
       pausePlayer,
@@ -157,6 +185,9 @@ export function useSoundWithStates(
     }),
     [
       base,
+      startRecorder,
+      pauseRecorder,
+      resumeRecorder,
       stopRecorder,
       startPlayer,
       pausePlayer,

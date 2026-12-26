@@ -85,7 +85,7 @@ export function SoundHookStatesScreen({ onBack }: { onBack: () => void }) {
     }
   };
 
-  const canPause = state.isRecording && !state.isRecordingPaused;
+  const hasRecording = state.isRecording || state.isRecordingPaused;
   const durTxt = mmssss(Math.floor(state.playback.duration || 0));
   const posTxt = mmssss(Math.floor(state.playback.position || 0));
 
@@ -105,10 +105,10 @@ export function SoundHookStatesScreen({ onBack }: { onBack: () => void }) {
           <TouchableOpacity
             style={[
               styles.btn,
-              (isRecordLoading || state.isRecording) && styles.btnDisabled,
+              (isRecordLoading || hasRecording) && styles.btnDisabled,
             ]}
             onPress={onStartRecord}
-            disabled={isRecordLoading || state.isRecording}
+            disabled={isRecordLoading || hasRecording}
           >
             {isRecordLoading ? (
               <View style={styles.btnContent}>
@@ -126,10 +126,10 @@ export function SoundHookStatesScreen({ onBack }: { onBack: () => void }) {
           <TouchableOpacity
             style={[
               styles.btn,
-              (isRecordLoading || !canPause) && styles.btnDisabled,
+              (isRecordLoading || !state.isRecording) && styles.btnDisabled,
             ]}
             onPress={pauseRecorder}
-            disabled={isRecordLoading || !canPause}
+            disabled={isRecordLoading || !state.isRecording}
           >
             <Text style={styles.btnTxt}>Pause</Text>
           </TouchableOpacity>
@@ -147,7 +147,7 @@ export function SoundHookStatesScreen({ onBack }: { onBack: () => void }) {
           <TouchableOpacity
             style={[
               styles.btn,
-              (!state.isRecording || isStopLoading) && styles.btnDisabled,
+              (!hasRecording || isStopLoading) && styles.btnDisabled,
             ]}
             onPress={async () => {
               try {
@@ -162,7 +162,7 @@ export function SoundHookStatesScreen({ onBack }: { onBack: () => void }) {
                 setIsStopLoading(false);
               }
             }}
-            disabled={!state.isRecording || isStopLoading}
+            disabled={!hasRecording || isStopLoading}
           >
             <View style={styles.btnContent}>
               {isStopLoading && (

@@ -281,19 +281,23 @@ describe('hooks', () => {
           await call();
         });
       const isPaused = () => result.current.state.isRecordingPaused;
+      const isRecording = () => result.current.state.isRecording;
       const pause = async () => {
         await run(() => result.current.startRecorder());
+        expect(isRecording()).toBe(true);
         act(() =>
           latest().record?.({ isRecording: true, currentPosition: 10 })
         );
         expect(isPaused()).toBe(false);
         await run(() => result.current.pauseRecorder());
         expect(isPaused()).toBe(true);
+        expect(isRecording()).toBe(false);
       };
 
       await pause();
       await run(() => result.current.resumeRecorder());
       expect(isPaused()).toBe(false);
+      expect(isRecording()).toBe(true);
 
       await pause();
       await run(() => result.current.stopRecorder());

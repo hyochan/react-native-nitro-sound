@@ -55,21 +55,21 @@ export function useSoundRecorderWithStates(
   const startRecorder = useCallback<typeof startBase>(
     async (...args) =>
       settle(startBase(...args), () =>
-        setState((s) => ({ ...s, isRecordingPaused: false }))
+        setState((s) => ({ ...s, isRecording: true, isRecordingPaused: false }))
       ),
     [settle, startBase]
   );
   const pauseRecorder = useCallback<typeof pauseBase>(
     async () =>
       settle(pauseBase(), () =>
-        setState((s) => ({ ...s, isRecordingPaused: true }))
+        setState((s) => ({ ...s, isRecording: false, isRecordingPaused: true }))
       ),
     [pauseBase, settle]
   );
   const resumeRecorder = useCallback<typeof resumeBase>(
     async () =>
       settle(resumeBase(), () =>
-        setState((s) => ({ ...s, isRecordingPaused: false }))
+        setState((s) => ({ ...s, isRecording: true, isRecordingPaused: false }))
       ),
     [resumeBase, settle]
   );
