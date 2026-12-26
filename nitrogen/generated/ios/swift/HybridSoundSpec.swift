@@ -24,6 +24,7 @@ public protocol HybridSoundSpec_protocol: HybridObject {
   func seekToPlayer(time: Double) throws -> Promise<String>
   func setVolume(volume: Double) throws -> Promise<String>
   func setPlaybackSpeed(playbackSpeed: Double) throws -> Promise<String>
+  func setPlaybackEndPosition(positionMs: Double) throws -> Promise<String>
   func setSubscriptionDuration(sec: Double) throws -> Void
   func addRecordBackListener(callback: @escaping (_ recordingMeta: RecordBackType) -> Void) throws -> Void
   func removeRecordBackListener() throws -> Void

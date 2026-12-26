@@ -162,6 +162,9 @@ export interface Sound extends HybridObject<{
   seekToPlayer(time: number): Promise<string>;
   setVolume(volume: number): Promise<string>;
   setPlaybackSpeed(playbackSpeed: number): Promise<string>;
+  // Pauses the current track when it plays up to this position (ms) and sends
+  // a playback-end event. Pass 0 to remove it; a new track starts without one.
+  setPlaybackEndPosition(positionMs: number): Promise<string>;
 
   // Subscription
   setSubscriptionDuration(sec: number): void;

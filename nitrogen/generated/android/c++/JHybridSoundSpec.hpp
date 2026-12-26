@@ -65,6 +65,7 @@ namespace margelo::nitro::sound {
     std::shared_ptr<Promise<std::string>> seekToPlayer(double time) override;
     std::shared_ptr<Promise<std::string>> setVolume(double volume) override;
     std::shared_ptr<Promise<std::string>> setPlaybackSpeed(double playbackSpeed) override;
+    std::shared_ptr<Promise<std::string>> setPlaybackEndPosition(double positionMs) override;
     void setSubscriptionDuration(double sec) override;
     void addRecordBackListener(const std::function<void(const RecordBackType& /* recordingMeta */)>& callback) override;
     void removeRecordBackListener() override;

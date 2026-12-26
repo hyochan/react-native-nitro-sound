@@ -76,6 +76,10 @@ abstract class HybridSoundSpec: HybridObject() {
   
   @DoNotStrip
   @Keep
+  abstract fun setPlaybackEndPosition(positionMs: Double): Promise<String>
+  
+  @DoNotStrip
+  @Keep
   abstract fun setSubscriptionDuration(sec: Double): Unit
   
   abstract fun addRecordBackListener(callback: (recordingMeta: RecordBackType) -> Unit): Unit

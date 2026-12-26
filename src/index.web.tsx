@@ -87,6 +87,11 @@ class SoundWebImpl implements SoundType {
     ((playbackEndMeta: PlaybackEndType) => void) | null = null;
   private recordingInterval: NodeJS.Timeout | null = null;
   private playbackInterval: NodeJS.Timeout | null = null;
+  // Where the current track pauses on its own (ms), or null.
+  private endPosition: number | null = null;
+  // Set once playback paused there, so resuming plays on. A seek re-arms it.
+  private endPositionReached: boolean = false;
+  private endPositionTimeout: ReturnType<typeof setTimeout> | null = null;
   private subscriptionDuration: number = 10; // Default 10ms for faster updates
   private currentVolume: number = 1.0;
   private recordingUrl: string | null = null;
@@ -282,6 +287,7 @@ class SoundWebImpl implements SoundType {
     if (current && current.paused) {
       const currentSrc = current.currentSrc || current.src;
       if (!requestedUrl || currentSrc === requestedUrl) {
+        this.clearEndPosition();
         pending.silence = () => current.pause();
         await current.play();
         assertNotSuperseded(pending);
@@ -305,6 +311,8 @@ class SoundWebImpl implements SoundType {
     // Add ended event listener
     audio.onended = () => {
       this.stopPlaybackProgress();
+      this.cancelEndPositionTimeout();
+      this.endPositionReached = false;
 
       const finalDuration = this.getDurationMs(audio);
 
@@ -345,6 +353,7 @@ class SoundWebImpl implements SoundType {
     if (this.audio && !this.audio.paused) {
       this.audio.pause();
       this.stopPlaybackProgress();
+      this.cancelEndPositionTimeout();
       return 'paused';
     }
     throw new Error('No active playback to pause');
@@ -354,6 +363,7 @@ class SoundWebImpl implements SoundType {
     if (this.audio && this.audio.paused) {
       await this.audio.play();
       this.startPlaybackProgress();
+      this.scheduleEndPosition();
       return 'resumed';
     }
     throw new Error('No paused playback to resume');
@@ -362,6 +372,8 @@ class SoundWebImpl implements SoundType {
   async seekToPlayer(time: number): Promise<string> {
     if (this.audio) {
       this.audio.currentTime = time / 1000; // Convert ms to seconds
+      this.endPositionReached = false;
+      this.scheduleEndPosition();
       return `${time}`;
     }
     throw new Error('No active playback to seek');
@@ -378,9 +390,20 @@ class SoundWebImpl implements SoundType {
   async setPlaybackSpeed(playbackSpeed: number): Promise<string> {
     if (this.audio) {
       this.audio.playbackRate = playbackSpeed;
+      this.scheduleEndPosition();
       return `${playbackSpeed}`;
     }
     throw new Error('No active playback to set speed');
+  }
+
+  async setPlaybackEndPosition(positionMs: number): Promise<string> {
+    if (!this.audio) throw new Error('No active playback to set end position');
+    this.clearEndPosition();
+    if (positionMs > 0 && Number.isFinite(positionMs)) {
+      this.endPosition = positionMs;
+    }
+    this.scheduleEndPosition();
+    return `${positionMs}`;
   }
 
   // Subscription
@@ -534,6 +557,59 @@ class SoundWebImpl implements SoundType {
     }
   }
 
+  private scheduleEndPosition(): void {
+    this.cancelEndPositionTimeout();
+    const { audio, endPosition } = this;
+    if (!audio || audio.paused) return;
+    if (endPosition === null || this.endPositionReached) return;
+    const remaining = endPosition - audio.currentTime * 1000;
+    if (remaining <= 0) return;
+
+    // Checks the position again when it fires, since loading can hold
+    // playback up.
+    const wait = (ms: number) => {
+      this.endPositionTimeout = setTimeout(
+        () => {
+          this.endPositionTimeout = null;
+          if (audio.paused) return;
+          const left = endPosition - audio.currentTime * 1000;
+          if (left > 0) wait(left);
+          else this.pauseAtEndPosition(audio);
+        },
+        Math.max(1, ms / (audio.playbackRate || 1))
+      );
+    };
+    wait(remaining);
+  }
+
+  private pauseAtEndPosition(audio: HTMLAudioElement): void {
+    this.endPositionReached = true;
+    audio.pause();
+    this.stopPlaybackProgress();
+
+    const duration = this.getDurationMs(audio);
+    const currentPosition = audio.currentTime * 1000;
+    this.playBackListener?.({
+      isMuted: audio.muted,
+      duration,
+      currentPosition,
+    });
+    this.playbackEndListener?.({ duration, currentPosition });
+  }
+
+  private cancelEndPositionTimeout(): void {
+    if (this.endPositionTimeout !== null) {
+      clearTimeout(this.endPositionTimeout);
+      this.endPositionTimeout = null;
+    }
+  }
+
+  private clearEndPosition(): void {
+    this.cancelEndPositionTimeout();
+    this.endPosition = null;
+    this.endPositionReached = false;
+  }
+
   private supersedePlayback(): void {
     const pending = this.pendingPlayback;
     if (!pending) return;
@@ -543,6 +619,7 @@ class SoundWebImpl implements SoundType {
   }
 
   private releaseAudio(): void {
+    this.clearEndPosition();
     if (this.audio) {
       this.audio.onended = null;
       this.audio.pause();

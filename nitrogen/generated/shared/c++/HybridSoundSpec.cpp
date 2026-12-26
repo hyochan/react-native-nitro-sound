@@ -25,6 +25,7 @@ namespace margelo::nitro::sound {
       prototype.registerHybridMethod("seekToPlayer", &HybridSoundSpec::seekToPlayer);
       prototype.registerHybridMethod("setVolume", &HybridSoundSpec::setVolume);
       prototype.registerHybridMethod("setPlaybackSpeed", &HybridSoundSpec::setPlaybackSpeed);
+      prototype.registerHybridMethod("setPlaybackEndPosition", &HybridSoundSpec::setPlaybackEndPosition);
       prototype.registerHybridMethod("setSubscriptionDuration", &HybridSoundSpec::setSubscriptionDuration);
       prototype.registerHybridMethod("addRecordBackListener", &HybridSoundSpec::addRecordBackListener);
       prototype.registerHybridMethod("removeRecordBackListener", &HybridSoundSpec::removeRecordBackListener);

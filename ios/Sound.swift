@@ -53,6 +53,12 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // natural end or stopPlayer() gives the session back. Pausing keeps it;
     // a finished player whose end was handled does not hold it.
     private var playerOwnsSession = false
+    // Where the current track pauses on its own, in seconds.
+    private var endPosition: TimeInterval?
+    // Set once playback paused there, so a resume plays on. A seek or the
+    // natural end arms the position again.
+    private var endPositionReached = false
+    private var endPositionTimer: DispatchSourceTimer?
     // The startPlayer() between activating the session and play(). A newer
     // startPlayer() or stopPlayer() supersedes it.
     private var pendingPlayerStart: PlayerStart?
@@ -934,6 +940,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         self.playerOwnsSession = false
         self.isPaused = false
         self.settledFinishCallbacks = 0
+        self.clearEndPosition()
         if let player = self.audioPlayer {
             player.stop()
             self.audioPlayer = nil
@@ -973,28 +980,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         HybridSound.sessionQueue.async {
             self.settleObservedFinish()
             if let player = self.audioPlayer {
-                // Only a playing player is paused. A track that has already
-                // ended is not marked paused, so its finish callback still
-                // releases the session and reports the end. The position is
-                // read before the check: a finish after the check rewinds it,
-                // which the comparison below catches.
-                let positionBefore = player.currentTime
-                if player.isPlaying {
-                    // Set before pause() so a timer tick that observes
-                    // isPlaying == false never mistakes this pause for the end
-                    // of playback.
-                    self.isPaused = true
-                    player.pause()
-                    self.stopPlayTimer()
-                    // The track can end between the isPlaying check and
-                    // pause(). A finished player rewinds, so a position that
-                    // went backwards means it finished rather than paused:
-                    // settle that finish now instead of masking it.
-                    if player.currentTime < positionBefore {
-                        self.isPaused = false
-                        self.settleFinish(player)
-                    }
-                }
+                self.pauseIfPlaying(player)
                 promise.resolve(withResult: "Player paused")
             } else {
                 promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
@@ -1002,6 +988,32 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
 
         return promise
+    }
+
+    // Returns whether this call paused the player. A track that has already
+    // ended is not marked paused, so its finish callback still releases the
+    // session and reports the end. The position is read before the check: a
+    // finish after the check rewinds it, which the comparison below catches.
+    @discardableResult
+    private func pauseIfPlaying(_ player: AVAudioPlayer) -> Bool {
+        let positionBefore = player.currentTime
+        guard player.isPlaying else { return false }
+        // Set before pause() so a timer tick that observes isPlaying == false
+        // never mistakes this pause for the end of playback.
+        self.isPaused = true
+        player.pause()
+        self.stopPlayTimer()
+        self.cancelEndPositionTimer()
+        // The track can end between the isPlaying check and pause(). A
+        // finished player rewinds, so a position that went backwards means it
+        // finished rather than paused: settle that finish now instead of
+        // masking it.
+        if player.currentTime < positionBefore {
+            self.isPaused = false
+            self.settleFinish(player)
+            return false
+        }
+        return true
     }
 
     public func resumePlayer() throws -> Promise<String> {
@@ -1037,6 +1049,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             // finish callback from before the resume is recognised as stale.
             self.playbackRun += 1
             self.startPlayTimer(for: player, run: self.playbackRun)
+            self.scheduleEndPosition()
             promise.resolve(withResult: "Player resumed")
         }
 
@@ -1066,6 +1079,8 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 if wasPlaying && !player.isPlaying {
                     self.settleFinish(player)
                 }
+                self.endPositionReached = false
+                self.scheduleEndPosition()
                 promise.resolve(withResult: "Seek completed to \(time)ms")
             } else {
                 promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
@@ -1100,6 +1115,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             if let player = self.audioPlayer {
                 player.enableRate = true
                 player.rate = Float(playbackSpeed)
+                self.scheduleEndPosition()
                 promise.resolve(withResult: "Playback speed set to \(playbackSpeed)")
             } else {
                 // No active player; apply on next start/resume
@@ -1108,6 +1124,76 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
 
         return promise
+    }
+
+    public func setPlaybackEndPosition(positionMs: Double) throws -> Promise<String> {
+        let promise = Promise<String>()
+
+        HybridSound.sessionQueue.async {
+            guard self.audioPlayer != nil else {
+                promise.reject(withError: RuntimeError.error(withMessage: "No player instance"))
+                return
+            }
+            self.clearEndPosition()
+            if positionMs > 0, positionMs.isFinite {
+                self.endPosition = positionMs / 1000.0 // Convert ms to seconds
+            }
+            self.scheduleEndPosition()
+            promise.resolve(withResult: "Playback end position set to \(positionMs)ms")
+        }
+
+        return promise
+    }
+
+    // Called whenever playback starts, moves or changes speed.
+    private func scheduleEndPosition() {
+        self.cancelEndPositionTimer()
+        guard let player = self.audioPlayer, player.isPlaying,
+              let end = self.endPosition, !self.endPositionReached else { return }
+        // A track that is already there plays on. A seek can land slightly
+        // before the position asked for.
+        guard player.currentTime < end - 0.001 else { return }
+        self.startEndPositionTimer(for: player, end: end)
+    }
+
+    private func startEndPositionTimer(for player: AVAudioPlayer, end: TimeInterval) {
+        let remaining = (end - player.currentTime) / max(Double(player.rate), 0.01)
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: HybridSound.sessionQueue)
+        timer.schedule(deadline: .now() + max(remaining, 0.001), leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self, weak player] in
+            guard let self = self, let player = player, player === self.audioPlayer else { return }
+            self.cancelEndPositionTimer()
+            guard player.isPlaying else { return }
+            // Playback can start late, so check the position itself.
+            guard player.currentTime >= end else {
+                self.startEndPositionTimer(for: player, end: end)
+                return
+            }
+            let run = self.playbackRun
+            guard self.pauseIfPlaying(player) else { return }
+            self.endPositionReached = true
+            // A run that reached the end of the track and then moved back has
+            // already reported an end, but not this one.
+            self.endEmittedRun = nil
+            self.emitPlaybackEndEvents(
+                run: run,
+                durationMs: player.duration * 1000,
+                positionMs: player.currentTime * 1000
+            )
+        }
+        self.endPositionTimer = timer
+        timer.resume()
+    }
+
+    private func cancelEndPositionTimer() {
+        self.endPositionTimer?.cancel()
+        self.endPositionTimer = nil
+    }
+
+    private func clearEndPosition() {
+        self.cancelEndPositionTimer()
+        self.endPosition = nil
+        self.endPositionReached = false
     }
 
     // MARK: - Subscription
@@ -1490,6 +1576,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
 
         listener(playBack)
 
+        // An end position close to the end of the track reports its own end.
+        guard self.endPositionTimer == nil else { return }
+
         // Check if playback finished - use a small threshold for floating point comparison
         let threshold = 100.0 // 100ms threshold
         if duration > 0 && currentTime >= (duration - threshold) {
@@ -1523,8 +1612,10 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         }
     }
 
-    // Emits the final update and the end event once per run.
-    private func emitPlaybackEndEvents(run: Int, durationMs: Double) {
+    // Emits the final update and the end event once per run. `positionMs` is
+    // the end of the track unless playback paused at an end position.
+    private func emitPlaybackEndEvents(run: Int, durationMs: Double, positionMs: Double? = nil) {
+        let position = positionMs ?? durationMs
         guard self.endEmittedRun != run else {
             print("🎵 Playback end already emitted, skipping duplicate")
             return
@@ -1535,18 +1626,18 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
             let finalPlayBack = PlayBackType(
                 isMuted: false,
                 duration: durationMs,
-                currentPosition: durationMs
+                currentPosition: position
             )
-            print("🎵 Emitting final playback update at \(durationMs)ms")
+            print("🎵 Emitting final playback update at \(position)ms")
             listener(finalPlayBack)
         }
 
         if let endListener = self.playbackEndListener {
             let endEvent = PlaybackEndType(
                 duration: durationMs,
-                currentPosition: durationMs
+                currentPosition: position
             )
-            print("🎵 Emitting playback end event at \(durationMs)ms")
+            print("🎵 Emitting playback end event at \(position)ms")
             endListener(endEvent)
         }
     }
@@ -1615,6 +1706,9 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     private func finishPlayback(_ player: AVAudioPlayer) {
         let run = self.playbackRun
         self.isPaused = false
+        // The player rewinds, so a replay stops at the end position again.
+        self.cancelEndPositionTimer()
+        self.endPositionReached = false
 
         if self.playerOwnsSession {
             self.playerOwnsSession = false
