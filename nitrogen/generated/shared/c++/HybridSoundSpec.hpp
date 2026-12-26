@@ -23,6 +23,8 @@ namespace margelo::nitro::sound { struct RecordDataType; }
 namespace margelo::nitro::sound { struct PlayBackType; }
 // Forward declaration of `PlaybackEndType` to properly resolve imports.
 namespace margelo::nitro::sound { struct PlaybackEndType; }
+// Forward declaration of `AudioMixTrack` to properly resolve imports.
+namespace margelo::nitro::sound { struct AudioMixTrack; }
 
 #include <string>
 #include <NitroModules/Promise.hpp>
@@ -34,6 +36,8 @@ namespace margelo::nitro::sound { struct PlaybackEndType; }
 #include "RecordDataType.hpp"
 #include "PlayBackType.hpp"
 #include "PlaybackEndType.hpp"
+#include "AudioMixTrack.hpp"
+#include <vector>
 
 namespace margelo::nitro::sound {
 
@@ -87,6 +91,7 @@ namespace margelo::nitro::sound {
       virtual void removePlayBackListener() = 0;
       virtual void addPlaybackEndListener(const std::function<void(const PlaybackEndType& /* playbackEndMeta */)>& callback) = 0;
       virtual void removePlaybackEndListener() = 0;
+      virtual std::shared_ptr<Promise<std::string>> mixAudio(const std::vector<AudioMixTrack>& tracks, const std::optional<std::string>& outputUri) = 0;
       virtual std::string mmss(double secs) = 0;
       virtual std::string mmssss(double milisecs) = 0;
 

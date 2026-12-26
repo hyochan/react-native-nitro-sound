@@ -20,6 +20,8 @@ namespace margelo::nitro::sound { enum class AVModeIOSOption; }
 namespace NitroModules { class ArrayBufferHolder; }
 // Forward declaration of `AudioEncoderAndroidType` to properly resolve imports.
 namespace margelo::nitro::sound { enum class AudioEncoderAndroidType; }
+// Forward declaration of `AudioMixTrack` to properly resolve imports.
+namespace margelo::nitro::sound { struct AudioMixTrack; }
 // Forward declaration of `AudioQualityType` to properly resolve imports.
 namespace margelo::nitro::sound { enum class AudioQualityType; }
 // Forward declaration of `AudioSet` to properly resolve imports.
@@ -49,6 +51,7 @@ namespace NitroSound { class HybridSoundSpec_cxx; }
 #include "AVLinearPCMBitDepthKeyIOSType.hpp"
 #include "AVModeIOSOption.hpp"
 #include "AudioEncoderAndroidType.hpp"
+#include "AudioMixTrack.hpp"
 #include "AudioQualityType.hpp"
 #include "AudioSet.hpp"
 #include "AudioSourceAndroidType.hpp"
@@ -69,6 +72,7 @@ namespace NitroSound { class HybridSoundSpec_cxx; }
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 /**
  * Contains specialized versions of C++ templated types so they can be accessed from Swift,
@@ -438,6 +442,17 @@ namespace margelo::nitro::sound::bridge::swift {
   Func_void_PlaybackEndType create_Func_void_PlaybackEndType(void* NON_NULL swiftClosureWrapper) noexcept;
   inline Func_void_PlaybackEndType_Wrapper wrap_Func_void_PlaybackEndType(Func_void_PlaybackEndType value) noexcept {
     return Func_void_PlaybackEndType_Wrapper(std::move(value));
+  }
+  
+  // pragma MARK: std::vector<AudioMixTrack>
+  /**
+   * Specialized version of `std::vector<AudioMixTrack>`.
+   */
+  using std__vector_AudioMixTrack_ = std::vector<AudioMixTrack>;
+  inline std::vector<AudioMixTrack> create_std__vector_AudioMixTrack_(size_t size) noexcept {
+    std::vector<AudioMixTrack> vector;
+    vector.reserve(size);
+    return vector;
   }
   
   // pragma MARK: std::shared_ptr<HybridSoundSpec>

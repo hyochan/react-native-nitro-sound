@@ -34,6 +34,7 @@ public protocol HybridSoundSpec_protocol: HybridObject {
   func removePlayBackListener() throws -> Void
   func addPlaybackEndListener(callback: @escaping (_ playbackEndMeta: PlaybackEndType) -> Void) throws -> Void
   func removePlaybackEndListener() throws -> Void
+  func mixAudio(tracks: [AudioMixTrack], outputUri: String?) throws -> Promise<String>
   func mmss(secs: Double) throws -> String
   func mmssss(milisecs: Double) throws -> String
 }

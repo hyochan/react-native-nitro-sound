@@ -1277,6 +1277,53 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         HybridSound.sessionQueue.async { self.playbackEndListener = nil }
     }
 
+    // MARK: - Mixing
+
+    public func mixAudio(tracks: [AudioMixTrack], outputUri: String?) throws -> Promise<String> {
+        let promise = Promise<String>()
+        let fail = { (message: String) in
+            promise.reject(withError: RuntimeError.error(withMessage: message))
+        }
+
+        if tracks.isEmpty {
+            fail("No tracks to mix")
+            return promise
+        }
+        for track in tracks {
+            if !(track.startMs >= 0 && track.startMs.isFinite) {
+                fail("Invalid startMs: \(track.startMs)")
+                return promise
+            }
+            if !(0...1).contains(track.volume) {
+                fail("Invalid volume: \(track.volume)")
+                return promise
+            }
+        }
+
+        let output: URL
+        if let outputUri = outputUri {
+            output = self.localFileURL(from: outputUri)
+        } else {
+            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            output = documents.appendingPathComponent("sound_mix_\(UUID().uuidString).m4a")
+        }
+        let sources = tracks.map {
+            AudioMixer.Track(url: self.localFileURL(from: $0.uri), startMs: $0.startMs, volume: $0.volume)
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            AudioMixer.mix(sources, to: output) { result in
+                switch result {
+                case .success:
+                    promise.resolve(withResult: output.absoluteString)
+                case .failure(let error):
+                    fail("Failed to mix audio: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        return promise
+    }
+
     // MARK: - Utility Methods
 
     public func mmss(secs: Double) throws -> String {
