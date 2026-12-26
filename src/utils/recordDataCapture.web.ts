@@ -7,6 +7,8 @@ registerProcessor('${PROCESSOR}', class extends AudioWorkletProcessor {
     super();
     this.chunk = new Float32Array(2048);
     this.length = 0;
+    this.stopped = false;
+    this.port.onmessage = () => { this.stopped = true; };
   }
   process([input]) {
     const block = input[0];
@@ -18,7 +20,7 @@ registerProcessor('${PROCESSOR}', class extends AudioWorkletProcessor {
         this.length = 0;
       }
     }
-    return true;
+    return !this.stopped;
   }
 });
 `;
@@ -72,7 +74,11 @@ export function startRecordDataCapture(
       stopped = true;
       source?.disconnect();
       node?.disconnect();
-      if (node) node.port.onmessage = null;
+      if (node) {
+        node.port.onmessage = null;
+        // Without this the audio thread keeps running the processor
+        node.port.postMessage('stop');
+      }
     },
   };
 }

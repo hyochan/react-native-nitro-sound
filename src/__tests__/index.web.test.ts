@@ -442,7 +442,7 @@ describe('web entry point', () => {
         }),
       }));
       (global as any).AudioWorkletNode = class {
-        port: any = {};
+        port: any = { postMessage: jest.fn() };
         connect = jest.fn();
         disconnect = jest.fn();
         constructor() {
@@ -485,6 +485,7 @@ describe('web entry point', () => {
       nodes[0].send(1);
       expect(onData).toHaveBeenCalledTimes(2);
       expect(nodes[0].disconnect).toHaveBeenCalled();
+      expect(nodes[0].port.postMessage).toHaveBeenCalledWith('stop');
       sound.dispose();
     });
 
