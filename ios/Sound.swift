@@ -725,7 +725,7 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
                 // The recorder's .playAndRecord also plays.
                 if !HybridSound.isRecorderInUseOnQueue() {
                     try audioSession.setCategory(.playback, mode: .default)
-                    _ = HybridSound.takeRecorderSessionSetup()
+                    HybridSound.clearRecorderSessionSetup()
                 }
                 try audioSession.setActive(true)
                 print("🎵 Audio session setup complete")
@@ -1687,18 +1687,24 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
     // played yet and may never, so it changes nothing.
     private static func restorePlaybackCategoryOnQueue() {
         guard !isRecorderInUseOnQueue(),
-              allLiveInstances().contains(where: { $0.playerOwnsSession }),
-              let setup = takeRecorderSessionSetup() else { return }
+              allLiveInstances().contains(where: { $0.playerOwnsSession }) else { return }
+        recorderSessionSetupLock.lock()
+        defer { recorderSessionSetupLock.unlock() }
+        guard let setup = recorderSessionSetup else { return }
         let session = AVAudioSession.sharedInstance()
         // Another setup is the host app's own, so it stays.
-        guard session.category == .playAndRecord,
-              session.mode == setup.mode,
-              session.categoryOptions == setup.options else { return }
-        do {
-            try session.setCategory(.playback, mode: .default)
-        } catch {
-            print("🔈 Playback keeps the recorder's audio session: \(error)")
+        if session.category == .playAndRecord,
+           session.mode == setup.mode,
+           session.categoryOptions == setup.options {
+            do {
+                try session.setCategory(.playback, mode: .default)
+            } catch {
+                // Keeps the saved setup, so the next playback tries again.
+                print("🔈 Playback keeps the recorder's audio session: \(error)")
+                return
+            }
         }
+        recorderSessionSetup = nil
     }
 
     // How a recorder last set up .playAndRecord, until playback sets its own
@@ -1717,12 +1723,10 @@ final class HybridSound: HybridSoundSpec_base, HybridSoundSpec_protocol {
         recorderSessionSetup = (mode, options)
     }
 
-    private static func takeRecorderSessionSetup() -> SessionSetup? {
+    private static func clearRecorderSessionSetup() {
         recorderSessionSetupLock.lock()
         defer { recorderSessionSetupLock.unlock() }
-        let setup = recorderSessionSetup
         recorderSessionSetup = nil
-        return setup
     }
 
     private static let sessionQueue = DispatchQueue(label: "com.hyochan.nitrosound.audio-session")
