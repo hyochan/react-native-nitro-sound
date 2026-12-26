@@ -51,17 +51,5 @@ jobs:
             exit 0
           fi
 
-          # Running an outdated pull request run again would cancel the current one.
-          if [ "$(jq -r .event <<< "$run")" = pull_request ]; then
-            newest=$(gh api --method GET "$api/workflows/ci.yml/runs" \
-              -f event=pull_request \
-              -f branch="$(jq -r .head_branch <<< "$run")" \
-              | jq --argjson run "$run" '[.workflow_runs[] | select(.head_repository.id == $run.head_repository.id) | .id] | max')
-            if [ "$newest" != "$RUN_ID" ]; then
-              echo "The pull request has a newer run."
-              exit 0
-            fi
-          fi
-
           gh api --method POST "$api/runs/$RUN_ID/rerun-failed-jobs" --silent
           echo "Attempt $attempt got no runner, so it runs again." | tee -a "$GITHUB_STEP_SUMMARY"
